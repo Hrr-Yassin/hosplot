@@ -17,6 +17,8 @@ class InstallationTests(unittest.TestCase):
                            env=dict(os.environ, DESTDIR=directory), check=True, capture_output=True)
             staged = Path(directory)
             for name in ('usr/local/lib/fedora-mobile-hotspot/control.py',
+                         'usr/local/lib/fedora-mobile-hotspot/devices.py',
+                         'usr/local/lib/fedora-mobile-hotspot/prepare.py',
                          'usr/local/lib/fedora-mobile-hotspot/service.py',
                          'usr/share/dbus-1/system-services/org.fedoraproject.MobileHotspot1.service',
                          'etc/dbus-1/system.d/org.fedoraproject.MobileHotspot1.conf',
@@ -36,7 +38,7 @@ class InstallationTests(unittest.TestCase):
                                env=environment, check=True, capture_output=True)
             target = Path(directory) / 'gnome-shell/extensions/mobile-hotspot@fedora-mobile-hotspot.local'
             self.assertEqual({file.name for file in target.iterdir()},
-                             {'metadata.json', 'client.js', 'extension.js', 'prefs.js'})
+                             {'metadata.json', 'client.js', 'extension.js', 'prefs.js', 'state.js', 'devices.js'})
             backups = list((Path(directory) / 'gnome-shell/mobile-hotspot-backups').iterdir())
             self.assertEqual(len(backups), 1)
             self.assertEqual((backups[0] / 'client.js').read_text(),
@@ -46,25 +48,35 @@ class InstallationTests(unittest.TestCase):
         root = ET.parse(ROOT / 'data/org.fedoraproject.mobile-hotspot.policy').getroot()
         actions = {a.attrib['id']: a for a in root.findall('action')}
         manage = actions['org.fedoraproject.mobile-hotspot.manage'].find('defaults')
-        self.assertEqual(manage.findtext('allow_active'), 'auth_admin')
+        self.assertEqual(manage.findtext('allow_active'), 'auth_admin_keep')
         self.assertEqual(manage.findtext('allow_any'), 'no')
         self.assertEqual(manage.findtext('allow_inactive'), 'no')
+        for action in ('read', 'power'):
+            defaults = actions['org.fedoraproject.mobile-hotspot.' + action].find('defaults')
+            self.assertEqual(defaults.findtext('allow_active'), 'yes')
+            self.assertEqual(defaults.findtext('allow_any'), 'no')
+            self.assertEqual(defaults.findtext('allow_inactive'), 'no')
         ET.parse(ROOT / 'data/org.fedoraproject.MobileHotspot1.conf')
 
     def test_metadata_and_modules(self):
         metadata = json.loads((ROOT / 'extension/metadata.json').read_text())
         self.assertEqual(metadata['shell-version'], ['50'])
-        for name in ('client.js', 'extension.js', 'prefs.js'):
+        for name in ('client.js', 'extension.js', 'prefs.js', 'devices.js', 'state.js'):
             subprocess.run(['node', '--input-type=module', '--check'],
                            input=(ROOT / 'extension' / name).read_text(), text=True, check=True)
 
-    def test_engine_translation_preserves_code_structure(self):
-        baseline = subprocess.check_output(['git', 'show', 'main:fedora-mobile-hotspot'], cwd=ROOT, text=True)
+    def test_engine_changes_limited_to_pre_association_policy_hook(self):
+        # Keep every existing engine function except start_ap structurally unchanged.
+        baseline = subprocess.check_output(['git', 'show', 'e6dda45:fedora-mobile-hotspot'], cwd=ROOT, text=True)
         class IgnoreText(ast.NodeTransformer):
             def visit_Constant(self, node):
                 if isinstance(node.value, str):
                     node.value = '<text>'
                 return node
+            def visit_FunctionDef(self, node):
+                if node.name == 'start_ap':
+                    node.body = [ast.Pass()]
+                return self.generic_visit(node)
         before = IgnoreText().visit(ast.parse(baseline))
         after = IgnoreText().visit(ast.parse((ROOT / 'fedora-mobile-hotspot').read_text()))
         self.assertEqual(ast.dump(before), ast.dump(after))

@@ -11,7 +11,7 @@ if [[ -e "$target" ]]; then
     printf 'Previous extension saved to %s\n' "$backup"
 fi
 install -d -m 0755 "$target"
-for name in metadata.json extension.js prefs.js client.js; do
+for name in metadata.json extension.js prefs.js client.js state.js devices.js; do
     install -m 0644 "extension/$name" "$target/$name"
 done
 printf '%s\n' 'Extension installed. Log out and back in, then run:' "gnome-extensions enable $uuid"

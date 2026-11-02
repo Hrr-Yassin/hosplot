@@ -6,6 +6,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import {call, errorMessage} from './client.js';
+import {viewState} from './state.js';
 
 const HotspotToggle = GObject.registerClass(
 class HotspotToggle extends QuickSettings.QuickMenuToggle {
@@ -49,7 +50,7 @@ export default class HotspotExtension extends Extension {
         this._polling = false;
         this._lastError = '';
         this._refresh();
-        this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+        this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
             this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
@@ -65,12 +66,15 @@ export default class HotspotExtension extends Extension {
             if (cancellable.is_cancelled())
                 return;
             const toggle = this._indicator.toggle;
-            toggle.checked = ['active', 'activating', 'reloading'].includes(state.service);
-            toggle.subtitle = state.ssid;
+            const view = viewState(state);
+            toggle.checked = view.on;
+            toggle.iconName = view.icon;
+            toggle.subtitle = view.subtitle;
             toggle.statusItem.label.text = `Status: ${state.phase}`;
             toggle.devicesItem.label.text = `Connected devices: ${state.devices < 0 ? 'unknown' : state.devices}`;
-            toggle.reactive = !this._busy && !['activating', 'deactivating'].includes(state.service);
-            this._indicator.icon.visible = toggle.checked;
+            toggle.reactive = !this._busy && !view.transitioning;
+            this._indicator.icon.visible = view.on;
+            this._indicator.icon.set_style(view.on ? 'color: #33d17a;' : null);
             if (state.error && state.error !== this._lastError)
                 Main.notify('Mobile Hotspot', state.error);
             this._lastError = state.error;
@@ -78,6 +82,7 @@ export default class HotspotExtension extends Extension {
             if (!cancellable.is_cancelled()) {
                 this._indicator.toggle.subtitle = 'Controller unavailable';
                 this._indicator.toggle.checked = false;
+                this._indicator.toggle.iconName = 'network-wireless-offline-symbolic';
                 this._indicator.icon.visible = false;
                 this._indicator.toggle.statusItem.label.text = 'Check the desktop controller installation';
                 this._indicator.toggle.devicesItem.label.text = 'Connected devices: unknown';
@@ -103,7 +108,6 @@ export default class HotspotExtension extends Extension {
         } finally {
             if (!cancellable.is_cancelled()) {
                 this._busy = false;
-                this._indicator.toggle.reactive = true;
                 this._refresh();
             }
         }

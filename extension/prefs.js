@@ -4,13 +4,15 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {call, errorMessage} from './client.js';
+import {viewState} from './state.js';
+import {deviceDashboard} from './devices.js';
 
 export default class HotspotPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const cancellable = new Gio.Cancellable();
         const page = new Adw.PreferencesPage({title: 'Mobile Hotspot', icon_name: 'network-wireless-hotspot-symbolic'});
         const status = new Adw.PreferencesGroup({title: 'Share your Wi-Fi connection',
-            description: 'Administrator authorization is required for changes.'});
+            description: 'Active local sessions can switch power directly. Administrator authorization for settings and device policies is cached briefly.'});
         const power = new Adw.SwitchRow({title: 'Mobile Hotspot', sensitive: false});
         const info = new Adw.ActionRow({title: 'Status', subtitle: 'Checking…'});
         status.add(power);
@@ -26,6 +28,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
         settings.add(save);
         page.add(settings);
         window.add(page);
+        let dashboard;
         let busy = false;
         let updating = false;
         let loaded = false;
@@ -40,10 +43,11 @@ export default class HotspotPreferences extends ExtensionPreferences {
                 if (!active || busy)
                     return;
                 updating = true;
-                power.active = ['active', 'activating', 'reloading'].includes(state.service);
-                power.sensitive = !['activating', 'deactivating'].includes(state.service);
+                const view = viewState(state);
+                power.active = view.on;
+                power.sensitive = !view.transitioning;
                 updating = false;
-                const editable = ['inactive', 'failed'].includes(state.service);
+                const editable = view.editable;
                 save.sensitive = editable;
                 ssid.sensitive = editable;
                 password.sensitive = editable;
@@ -51,6 +55,9 @@ export default class HotspotPreferences extends ExtensionPreferences {
                     ssid.text = state.ssid;
                     loaded = true;
                 }
+                await dashboard.refresh();
+                if (!active)
+                    return;
                 info.subtitle = `${state.phase} · Connected devices: ${state.devices < 0 ? 'unknown' : state.devices}${state.error ? ` · ${state.error}` : ''}`;
             } catch (_error) {
                 if (active) {
@@ -73,7 +80,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
             try {
                 await call(method, parameters, cancellable);
                 if (active)
-                    window.add_toast(new Adw.Toast({title: 'Hotspot settings updated'}));
+                    window.add_toast(new Adw.Toast({title: 'Hotspot operation completed'}));
             } catch (error) {
                 const message = errorMessage(error);
                 if (active && message)
@@ -101,8 +108,9 @@ export default class HotspotPreferences extends ExtensionPreferences {
             password.text = '';
             operate('Configure', parameters);
         });
+        dashboard = deviceDashboard(window, page, operate, cancellable);
         refresh();
-        const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
+        const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
             refresh();
             return GLib.SOURCE_CONTINUE;
         });

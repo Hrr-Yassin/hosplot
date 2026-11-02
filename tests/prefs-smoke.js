@@ -13,12 +13,25 @@ const preferences = new Preferences({uuid: 'mobile-hotspot@fedora-mobile-hotspot
     dir: Gio.File.new_for_path(GLib.get_current_dir() + '/extension')});
 const window = new Adw.PreferencesWindow();
 preferences.fillPreferencesWindow(window);
-const loop = new GLib.MainLoop(null, false);
-GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-    window.emit('close-request');
-    window.destroy();
-    loop.quit();
-    return GLib.SOURCE_REMOVE;
+window.present();
+await new Promise(resolve => {
+    GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
+        let devices = 0;
+        function inspect(widget) {
+            if (widget instanceof Adw.ExpanderRow && widget.title.startsWith('Test phone'))
+                devices++;
+            for (let child = widget.get_first_child(); child; child = child.get_next_sibling())
+                inspect(child);
+        }
+        inspect(window);
+        if (devices !== 1) {
+            printerr('Device dashboard did not construct its controls from D-Bus data');
+            imports.system.exit(1);
+        }
+        window.emit('close-request');
+        window.destroy();
+        resolve();
+        return GLib.SOURCE_REMOVE;
+    });
 });
-loop.run();
 print('Hotspot GTK/libadwaita preferences construction and cleanup passed.');

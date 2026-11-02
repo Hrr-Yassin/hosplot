@@ -38,6 +38,8 @@ class DeviceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mac_address(value)
         self.assertEqual(mac_address(MAC.upper()), MAC)
+        self.assertEqual(associated_macs(MAC + '\nflags=[AUTH]\n'), set())
+        self.assertEqual(associated_macs(MAC + '\nflags=[AUTH][ASSOC]\n'), {MAC})
         for value in (-1, 1.5, True, 10000001):
             with self.assertRaises(ValueError):
                 policy_value(dict(DEFAULT, upload_kbps=value))

@@ -7,11 +7,11 @@ export const PATH = '/org/fedoraproject/MobileHotspot1';
 export function call(method, parameters, cancellable = null) {
     return new Promise((resolve, reject) => {
         Gio.DBus.system.call(NAME, PATH, NAME, method, parameters,
-            method === 'GetStatus' ? new GLib.VariantType('(s)') : null,
+            ['GetStatus', 'GetDevices'].includes(method) ? new GLib.VariantType('(s)') : null,
             Gio.DBusCallFlags.NONE, 180000, cancellable, (connection, result) => {
                 try {
                     const value = connection.call_finish(result).deepUnpack();
-                    resolve(method === 'GetStatus' ? JSON.parse(value[0]) : null);
+                    resolve(['GetStatus', 'GetDevices'].includes(method) ? JSON.parse(value[0]) : null);
                 } catch (error) {
                     reject(error);
                 }
