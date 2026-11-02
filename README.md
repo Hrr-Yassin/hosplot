@@ -38,3 +38,48 @@ sudo journalctl -u fedora-mobile-hotspot -n 60 --no-pager
 ```
 
 Unit tests simulate NetworkManager, regulatory restrictions, activation failure, rollback, routing conflicts, and startup readiness. `selftest` checks host services; connect a phone and test DHCP, DNS, Internet, and stop/restart separately. A successful ping is not guaranteed on networks that block ICMP.
+
+## GNOME Shell 50 desktop controls
+
+A native GNOME 50 extension adds **Mobile Hotspot** to the Quick Settings grid
+alongside Wi-Fi and Bluetooth. It provides ON/OFF, service/AP status, associated-device
+count, error notifications, and a native settings window for SSID and a masked new
+password. Changes require administrator authorization through Polkit. Stored keys
+are never returned to the desktop. The existing hotspot engine remains responsible
+for all networking; its code structure is unchanged by the English translation.
+
+For an already-installed working engine:
+
+```bash
+sudo dnf install python3-dbus python3-gobject gtk4 libadwaita polkit gnome-extensions-app
+sudo bash install-desktop.sh
+bash install-extension.sh
+```
+
+Log out and back in, then:
+
+```bash
+gnome-extensions enable mobile-hotspot@fedora-mobile-hotspot.local
+```
+
+The desktop installer does not restart or reconfigure the hotspot. The original
+`install.sh` is still used for a fresh engine installation or a scheduled upgrade
+of the translated CLI, and refuses to replace a running engine.
+
+- [Architecture and security boundaries](docs/ARCHITECTURE.md)
+- [Dependencies, installation, testing, rollback and removal](docs/INSTALLATION.md)
+- [Usage, hardware limits, troubleshooting and manual acceptance tests](docs/USER_GUIDE.md)
+- [Change history](CHANGELOG.md)
+
+Development checks (no live service changes):
+
+```bash
+python3 -B -m unittest -v test_hotspot.py
+python3 -B -m unittest discover -s tests -v
+dbus-run-session -- python3 -B tests/private_bus.py
+```
+
+Only GNOME Shell 50 is declared supported. Placement follows GNOME's Quick Settings
+ordering. Settings edits require sharing to be off; they apply on the next start.
+Real wireless behavior, actual Polkit dialogs and reboot behavior require the manual
+maintenance-window tests in the user guide.
