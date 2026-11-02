@@ -1,6 +1,29 @@
 # Changelog
 
-## Unreleased — GNOME Shell 50 desktop integration
+## Unreleased — device dashboard and persistent policies
+
+- Create `feature/device-dashboard-policies` from clean `e6dda45` after reviewing
+  the complete project and five existing commits; preserve existing work.
+- Split Polkit read/power/manage actions. Active local sessions switch power
+  without prompts; configuration and device management use `auth_admin_keep`.
+  Remote/inactive sessions remain denied, with unique-sender checks on every call.
+- Synchronize checked state, changing/offline icons, active indicator color and
+  transition sensitivity with systemd and actual AP phase.
+- Add an expandable device dashboard with association status, DHCP names/IPv4,
+  MAC address, measured rates/totals, observed duration and randomized-MAC hints.
+- Add graphical disconnect, persistent block/unblock, upload/download policers,
+  combined kernel-enforced quotas, reset usage and quota actions.
+- Add private atomic policy/accounting storage, serialized pre-association
+  restoration, hostapd ACL reconciliation, client isolation and fail-closed handling
+  when restrictive policies cannot be enforced. Enable the independent controller
+  at boot; keep AP autostart opt-in.
+- Add authorization/device/engine regression tests, real isolated nftables/tc
+  packet tests, pure UI-state tests and populated GNOME 50 dashboard smoke tests.
+- Document networking implementation, trust model, exact update commands,
+  measurement/identity limits, maintenance acceptance checks and removal.
+- Correct remaining untranslated diagnostics and close the parent hostapd log FD.
+
+## Previous — GNOME Shell 50 desktop integration
 
 - Record the supplied directory as a local baseline commit on `main`; no Git
   metadata was present. Preserve all supplied code, including pre-existing changes

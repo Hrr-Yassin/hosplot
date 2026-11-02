@@ -1,100 +1,104 @@
-# Architecture
+# Architecture and authorization
 
-The hotspot engine remains the supplied Python CLI. Only its English text changed.
-Its NetworkManager profile cloning, regulatory checks, single-radio STA/AP channel
-handling, hostapd, dnsmasq, firewall setup, systemd supervision, cleanup and recovery
-remain in place. `fedora-mobile-hotspot.original` remains a historical reference;
-its text is also translated. The exact supplied files are in the `main` baseline commit.
-
-## Components and communication
+The original Python hotspot engine still manages NetworkManager profile cloning,
+regulatory checks, STA/AP channels, hostapd, dnsmasq, IPv4 NAT, systemd cleanup and
+upstream recovery. The only functional engine changes are in `Hotspot.start_ap`:
+run the installed device-policy helper before hostapd, add the deny file and client
+isolation, publish the selected subnet, and close the parent's hostapd log handle.
+Tests compare the rest of its AST with commit `e6dda45`. The `.original` file is a
+historical reference, not an installed engine; remaining untranslated strings were
+corrected in both files.
 
 ```text
-GNOME Shell Quick Settings         libadwaita preferences process
-          |                                  |
-          +-------- asynchronous system D-Bus-+
-                             |
-              org.fedoraproject.MobileHotspot1
-                  /org/fedoraproject/MobileHotspot1
-                             |
-                 Polkit unique-sender authorization
-                             |
-                  desktop controller (root)
-                  |                    |
-            existing CLI        validated atomic config write
-                  |
-               systemd
-                  |
-      existing engine -> NetworkManager / hostapd / dnsmasq / firewall
+GNOME Shell Quick Settings             GTK/libadwaita preferences
+             +---------- asynchronous system D-Bus ---------+
+                                    |
+                   org.fedoraproject.MobileHotspot1
+                   /org/fedoraproject/MobileHotspot1
+                                    |
+                      Polkit unique-sender check
+                                    |
+                 root controller + independent device monitor
+                    |                  |                 |
+               fixed engine CLI    hostapd/leases     nftables + tc
+                    |                  |                 |
+                  systemd       atomic private policy/usage checkpoint
+                    |
+             existing hotspot engine
+                    |
+          pre-association policy preparation -> hostapd
 ```
 
-`extension/extension.js` uses GNOME 50 ES modules, `SystemIndicator`,
-`QuickMenuToggle` and `addExternalIndicator`. GNOME places it in the same Quick
-Settings grid as Wi-Fi and Bluetooth; exact ordering depends on Shell and other
-extensions. Its menu displays the operational phase and associated-device count.
-`extension/prefs.js` runs outside Shell, using GTK 4 and libadwaita, with a switch,
-SSID editor and masked new-password entry. No stylesheet overrides GNOME themes.
-The Windows Mobile Hotspot inspiration is the power switch, network properties
-and connected-device display, expressed with native GNOME controls.
+## D-Bus API
 
-`extension/client.js` makes asynchronous, cancellable calls. Five-second polling
-tracks CLI-driven changes, failed services, and controller recovery. Disabling the
-extension cancels pending desktop requests, removes timers and destroys all Shell
-actors. It does not stop the hotspot. Cancellation cannot undo an already authorized
-backend operation; reopen settings to see its final state.
-
-`backend/service.py` exports these methods on the system bus:
-
-| Method | Input | Result | Authorization |
+| Method | Input | Output | Polkit action |
 | --- | --- | --- | --- |
-| `GetStatus` | none | JSON string: service, phase, SSID, devices, sanitized error | active local session |
-| `SetEnabled` | boolean | no payload | administrator authentication |
-| `Configure` | SSID, new password | no payload | administrator authentication |
+| GetStatus | none | JSON service, phase, SSID, association count, sanitized error | read |
+| GetDevices | none | JSON device records, availability and sanitized monitor error | read |
+| SetEnabled | boolean | none | power |
+| Configure | SSID, optional new password | none | manage |
+| SetDevicePolicy | unicast MAC, strict policy JSON | none | manage |
+| DisconnectDevice | unicast MAC | none | manage |
+| ResetDeviceUsage | unicast MAC | none | manage |
 
-An empty password means keep the current key. There is no method for reading it.
-A device count of -1 means unavailable; zero means a successful query found no
-associated stations. DHCP leases are not used because they can outlive associations.
-Inactive units ignore preserved runtime state so stale errors are not reported as
-current failures. Service active and AP running are displayed separately.
+Action IDs start with `org.fedoraproject.mobile-hotspot.`. `read` and `power` allow
+active local sessions without an authentication dialog. `manage` requires
+`auth_admin_keep`; Polkit briefly caches authorization rather than repeatedly
+prompting for each device operation. All actions deny inactive/remote callers by
+default. Local administrators may override these defaults using normal Polkit rules.
+Power grants only start/stop of the fixed hotspot engine; it does not grant arbitrary
+systemd unit control or root execution. Every API invocation is independently
+checked against the unique system-bus sender; clients cannot supply their identity.
 
-Polkit checks the unique D-Bus sender supplied by dbus-python, using a
-`system-bus-name` subject. Clients cannot supply their own identity. Read checks
-never launch authentication dialogs. Changes require `auth_admin`, without cached
-permission; inactive and remote sessions receive no permission. The bus configuration
-allows only root to own the service name. A bounded set of pending requests and a
-worker pool keep authorization and slow CLI calls outside the GLib event loop.
-A mutation lock serializes changes originating from the bridge.
+Any application running as an authorized active local user can invoke the permitted
+methods. GNOME extensions do not have a distinct trustworthy D-Bus identity. No
+sudoers entries, arbitrary path/command arguments, setuid executables, `pkexec`,
+or unrestricted passwordless root access are used. Only root may own the service
+bus name. Policy reads do not invoke an interactive authentication agent; only
+manage operations set Polkit's allow-interaction flag.
 
-`backend/control.py` imports validation and config parsing from the installed,
-root-owned engine. It invokes only fixed CLI start/stop commands without a shell;
-passwords never enter argv, subprocess output, notifications or status JSON.
-Configuration editing is refused unless systemd reports inactive or failed. Writes
-preserve unrelated keys, sections and comments, use a same-directory temporary file,
-fsync and atomic replacement, and set mode 0600. Symlinks are refused. Surrounding
-whitespace is rejected for edited properties because ConfigParser trims it.
+The GLib event loop handles D-Bus and Polkit callbacks. A bounded queue of eight
+requests and a two-worker executor handle desktop requests. A separate monitoring
+thread continues enforcing policies when no desktop client is open. Device operations
+and the startup helper share a file lock; saved data is reloaded under it to avoid
+stale writers. Configuration/power changes retain the existing controller mutex.
+The root systemd unit uses restrictive umask, private temporary storage, protected
+homes, no-new-privileges, and a private state directory. It is enabled at boot,
+restart-on-failure, and independently D-Bus activatable.
 
-## Security and concurrency boundaries
+## Data and UI boundaries
 
-The system bus transports a newly submitted password between local processes.
-Root and privileged bus monitors can inspect that traffic; this design does not
-claim secrecy from the machine administrator. Memory-managed UI/D-Bus strings
-cannot be reliably zeroized. The input is cleared promptly, and stored passwords
-are never returned to the desktop. Existing engine credentials and defaults remain
-unchanged; set a strong private password before sharing.
+The Shell module imports no GTK. Native `QuickMenuToggle.checked` provides the
+GNOME accent background, the icon changes between hotspot and offline, and the
+visible active panel indicator is green. Both desktop views use tested pure state
+mapping. Only systemd active **and** runtime phase running display as On. Startup
+and shutdown disable the power control; failures and controller unavailability
+clear the active indication. Two-second asynchronous polls also observe CLI-driven
+changes. Error messages never expose raw subprocess output or credentials.
 
-The root service is intentionally narrow rather than a general command executor.
-Its systemd unit applies a private temporary directory, private home access,
-restrictive umask and no-new-privileges. It needs normal system visibility to invoke
-the established root CLI. NetworkManager and firewall privileges stay in the engine.
+Preferences provide network properties and an expandable device dashboard. Device
+labels disable markup. Rates use monotonic counter deltas; missing measurements
+are JSON null and are displayed as Unavailable. Associated devices come from
+hostapd records with the ASSOC flag; leases do not establish connection status.
+Saved policies stay visible for disconnected devices. Closing preferences or
+disabling the extension cancels pending calls and timers, but does not stop the AP
+or undo an already-authorized operation.
 
-The bridge lock cannot serialize a simultaneous administrator CLI invocation.
-Do not edit configuration or start the CLI concurrently with graphical edits.
-Configuration is global, shared by local users. Settings changes require the hotspot
-to be off and apply on the next start, avoiding an implicit client-disconnecting
-restart. A separate control service restart does not restart the engine.
+The password is write-only over D-Bus. Empty input preserves the existing secret.
+Configuration editing requires inactive/failed systemd state and uses engine
+validation, symlink refusal, 0600 temporary files, fsync and atomic replacement.
+It preserves unrelated settings and comments. Root and privileged bus monitors can
+observe submitted passwords; memory-managed strings cannot be reliably zeroized.
+The desktop does not claim secrecy from the administrator. Configure/power operations
+through the bridge cannot serialize independent root CLI edits; avoid concurrent
+administrative configuration changes.
 
-## API references
+See [device management](DEVICE_MANAGEMENT.md) for the nftables/tc implementation,
+quota semantics, accounting boundaries, crash recovery and MAC identity limits.
 
-Implementation checked against [GNOME Quick Settings guidance](https://gjs.guide/extensions/topics/quick-settings.html),
-[GNOME Shell 50 source](https://github.com/GNOME/gnome-shell/blob/gnome-50/js/ui/quickSettings.js),
-[GNOME 50 migration guidance](https://gjs.guide/extensions/upgrading/gnome-shell-50.html),
-and the [Polkit Authority API](https://www.freedesktop.org/software/polkit/docs/latest/eggdbus-interface-org.freedesktop.PolicyKit1.Authority.html).
+## References
+
+- [GNOME Quick Settings API](https://gjs.guide/extensions/topics/quick-settings.html)
+- [GNOME Shell 50 Quick Settings source](https://github.com/GNOME/gnome-shell/blob/gnome-50/js/ui/quickSettings.js)
+- [Polkit action defaults](https://www.freedesktop.org/software/polkit/docs/latest/polkit.8)
+- [Polkit Authority API](https://www.freedesktop.org/software/polkit/docs/latest/eggdbus-interface-org.freedesktop.PolicyKit1.Authority.html)

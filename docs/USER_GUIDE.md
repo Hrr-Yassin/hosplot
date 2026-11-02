@@ -2,13 +2,14 @@
 
 Open GNOME's top-right Quick Settings panel. **Mobile Hotspot** appears in the
 same grid as Wi-Fi and Bluetooth. Click the tile to turn sharing on or off;
-provide administrator authentication when requested. The indicator lights while
-the service is active. An active service can still be waiting for upstream Wi-Fi;
-open its arrow menu to see the actual operational phase.
+active local sessions can switch power directly without an administrator prompt.
+The checked tile uses the GNOME accent, shows a hotspot icon and lights the panel
+indicator green only when systemd is active and the AP reports running. Starting
+and stopping disable the control. Open its arrow menu for the actual phase.
 
 The menu shows the phase and connected-device count. Counts represent associated
 Wi-Fi stations, not remembered DHCP leases. Unknown means the AP is not running
-or its control socket could not be queried. Updates arrive about every five seconds.
+or its control socket could not be queried. Updates arrive about every two seconds.
 
 Choose **Hotspot Settings** to open the native settings window. Turn sharing off
 before editing the network name and password. Network names support 1–32 UTF-8
@@ -21,6 +22,31 @@ Disabling the extension, closing settings, or logging out leaves the hotspot's
 system service running. Use the tile or `sudo fedora-mobile-hotspot stop` to stop it.
 After controller recovery, reopen settings or wait for the next poll. A request
 already authorized can complete even if its window is closed.
+
+## Connected devices and policies
+
+The settings window lists associated stations and saved device history. Expand a
+device to see its MAC address, optional DHCP name/IPv4, measured upload/download
+rates and totals, and observed connection duration. Unavailable measurements are
+shown explicitly. Disconnected devices remain listed so their policies can be edited.
+Names are device-supplied, and a locally administered MAC may be randomized.
+
+Use **Disconnect** for an immediate hostapd deauthentication (reconnection is
+allowed). Toggle **Block this MAC address** and choose **Apply policy** for a
+persistent block; clear it and apply to unblock. Set upload/download limits in
+kbit/s and the combined quota in bytes. Zero disables that limit. Quotas count
+existing usage until **Reset usage**, and do not reset on a calendar schedule.
+The quota action either blocks reassociation or disconnects the station while
+continuing to deny unicast traffic. Raise/remove the quota or reset usage to
+restore access; an explicit Block remains until you clear it.
+
+Device edits require administrator authorization, briefly cached by Polkit.
+Policies and usage survive service restarts; the monitor keeps running with the
+settings closed. Use a stable private MAC for this SSID: randomization or spoofing
+can evade policies, and device names do not establish identity. Bandwidth limits
+use packet policing rather than queued shaping. Totals include interface overhead
+and local traffic, exclude per-receiver broadcast accounting, and can have discovery
+or crash-checkpoint gaps. See [the detailed implementation and limits](DEVICE_MANAGEMENT.md).
 
 ## Upstream Wi-Fi and hardware limits
 
@@ -56,9 +82,10 @@ router and driver.
 | --- | --- |
 | Tile missing | Check `gnome-shell --version`, log out/back in, enable the extension; only Shell 50 is declared supported. |
 | Controller unavailable | Re-run the desktop installer; inspect `journalctl -u fedora-mobile-hotspot-control.service -b`. |
-| Authorization denied/cancelled | Retry from the active local session and authenticate as an administrator. No passwordless policy is installed. |
+| Authorization denied/cancelled | Use the active local session. Power needs no prompt; settings/device edits require an administrator. Site Polkit rules can override defaults. |
 | Cannot save | Turn sharing off; check name/password lengths, surrounding whitespace and config symlinks. |
 | Failed/degraded/waiting upstream | Connect to upstream Wi-Fi and run the diagnostics below. A service being active does not prove the AP is ready. |
+| Device monitor error | Check nftables/iproute-tc/hostapd and the controller journal. A restrictive policy enforcement failure stops the AP. |
 | Device count unknown | Wait for running phase; check hostapd's control socket and engine journal. |
 | Phone connects without Internet | Check captive portal, VPN rules, DNS, firewall and upstream connectivity. |
 
@@ -78,9 +105,11 @@ Inspect logs locally and redact identifying information before sharing them.
 ## Manual acceptance testing in a maintenance window
 
 1. Confirm existing CLI configuration and current sharing work before installing.
-2. Add the desktop integration while the engine runs; verify the tile and settings
-   show its state without changing the connection.
-3. Cancel an ON/OFF authorization request; confirm service state stays unchanged.
+2. Schedule downtime, stop the AP, and install both engine and desktop updates.
+   Start from Quick Settings; confirm On, accent color, icon and station state.
+3. Toggle off/on repeatedly without authentication dialogs. Cancel a device-policy
+   authorization request; confirm no policy change. Check inactive/remote session
+   denial and site Polkit overrides using a separate test account.
 4. Deliberately stop sharing; save a new SSID/key, start it, and connect a phone.
    Check DHCP, DNS, Internet access and station count, then disconnect the phone.
 5. Confirm invalid inputs are rejected and empty password preserves the key.
@@ -92,6 +121,17 @@ Inspect logs locally and redact identifying information before sharing them.
    confirm an informative phase/notification and recovery when Wi-Fi returns.
 9. Log out/back in and reboot when convenient; verify extension registration and
    expected systemd boot behavior. Installation does not enable engine autostart.
+
+10. Transfer data to/from a phone and compare displayed rates and counter increases.
+    Disconnect it; check offline history, then reconnect and verify duration resets.
+11. Block/unblock the phone. Confirm association denial and recovery. Set separate
+    upload/download limits; measure with iperf3 across the AP, including UDP loss.
+12. Set a small quota, exercise both quota actions, reset usage, and verify recovery.
+    Restart only the controller, then the AP: policies/totals must remain. Test
+    controller crash with a quota near exhaustion: kernel rules must still drop traffic.
+13. On a test device, change its private MAC and observe a distinct record. Verify
+    missing DHCP names/static-IP information are labelled unavailable. Confirm AP
+    client isolation with two phones and the actual Wi-Fi driver.
 
 These hardware and real-Polkit checks require interaction and planned connectivity
 changes. Automated tests do not substitute for them.

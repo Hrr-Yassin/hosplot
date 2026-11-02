@@ -1,129 +1,117 @@
-# Installation and removal
+# Installation, updates and removal
 
-Target: Fedora Workstation with GNOME Shell 50 (tested host: Fedora 44, Shell 50.6).
-Run commands from the project directory. No installer downloads code or enables the
-hotspot automatically. No commands here push Git history.
+Target: Fedora 44 Workstation with GNOME Shell 50. Run commands in the project
+checkout. Upgrading the engine requires planned downtime and disconnects clients.
+The development process does not install into the host or change the working AP.
 
-## Dependencies
-
-```bash
-sudo dnf install python3 python3-dbus python3-gobject gtk4 libadwaita polkit gnome-shell gnome-extensions-app iw iproute NetworkManager hostapd dnsmasq nftables
-```
-
-For development checks, also install `nodejs` and `dbus-daemon`.
-
-## Existing working engine
-
-If `/usr/local/sbin/fedora-mobile-hotspot` is already installed, leave it running
-and add the desktop components directly:
+## Install or update the complete feature
 
 ```bash
+sudo dnf install python3 python3-dbus python3-gobject gtk4 libadwaita polkit gnome-shell gnome-extensions-app iw iproute iproute-tc NetworkManager hostapd dnsmasq nftables
+sudo fedora-mobile-hotspot stop     # existing installations only
+sudo bash install.sh
 sudo bash install-desktop.sh
 bash install-extension.sh
 ```
 
-The desktop installer installs only the root controller, D-Bus activation and
-policy files, Polkit actions, and its separate systemd unit. It reloads systemd
-and restarts an already-running **controller** for upgrades. It does not invoke
-the hotspot engine, alter its configuration or change its firewall rules.
-Activation starts the controller on first use; no `systemctl enable` is required.
-The per-user extension installer backs up an existing copy under
-`~/.local/share/gnome-shell/mobile-hotspot-backups/` (or your XDG data directory).
+For a fresh installation omit the stop command, then set a private WPA key using
+`sudo fedora-mobile-hotspot configure` before starting sharing. The supplied default
+key is public source code. Configure interactively so a key does not enter argv or
+shell history. Existing configuration and passwords are preserved by updates.
 
-Log out and back in to register the extension, then run:
+Log out and back in on Wayland, then:
 
 ```bash
 gnome-extensions enable mobile-hotspot@fedora-mobile-hotspot.local
 ```
 
-For an extension update, disable it before running the user installer and then
-log out and back in. GNOME 50 Wayland cannot reload Shell using Alt+F2 `r`.
+Use Quick Settings to start the hotspot. The desktop installer enables and restarts
+only `fedora-mobile-hotspot-control.service`; it does not enable hotspot autostart.
+The controller monitors policies even when settings are closed or the extension is
+disabled. The engine installer refuses to replace a running AP, saves `.previous`
+copies, updates both CLI locations, installs the unmanaged `hotspot0` udev rule,
+and prepares the existing firewalld policy. Custom AP interface names need a matching
+unmanaged rule. Do not restart the system D-Bus daemon.
 
-## Fresh engine installation or English CLI upgrade
+For this update install **both** engine and desktop components: the new engine's
+pre-association helper hook is necessary to restore policies before clients connect.
+Installing only the desktop bridge on an older engine can monitor/enforce after
+startup, but cannot guarantee pre-association enforcement or client isolation.
+Subsequent changes confined to the extension use only `install-extension.sh`;
+disable the extension first, install, then log out/back in. The installer backs up
+the previous user copy under `~/.local/share/gnome-shell/mobile-hotspot-backups/`.
 
-The original engine installer refuses to upgrade a running hotspot. Schedule a
-maintenance window; stopping interrupts connected devices. For a fresh installation,
-or after deliberately stopping the engine during maintenance:
-
-```bash
-sudo bash install.sh
-sudo fedora-mobile-hotspot configure
-sudo bash install-desktop.sh
-bash install-extension.sh
-```
-
-Log out/back in, enable the extension as above, and start sharing from Quick Settings.
-`install.sh` preserves existing config, saves `.previous` installed scripts/unit,
-installs the `hotspot0` unmanaged udev rule and prepares firewalld. It remains separate
-because firewall preparation can affect networking. Custom `ap_iface` values require
-a matching unmanaged udev rule. Configure interactively rather than passing a key
-in CLI arguments, which would expose it through process listings or shell history.
-
-## Verification without changing the live hotspot
+## Verification
 
 ```bash
 python3 -B -m unittest -v test_hotspot.py
 python3 -B -m unittest discover -s tests -v
+node tests/ui-state.mjs
 dbus-run-session -- python3 -B tests/private_bus.py
+python3 -B tests/kernel_devices.py
 bash -n install.sh install-desktop.sh install-extension.sh tests/run-shell-smoke.sh
 systemd-analyze verify data/fedora-mobile-hotspot-control.service
 ```
 
-The Python suite includes staged installation into a temporary `DESTDIR`; it does
-not install into the host. Private-bus tests fake both Polkit and the controller,
-exercise real method dispatch and restart, and never connect to the system bus.
-The engine regression tests mock network and service commands.
+Development dependencies: `sudo dnf install nodejs dbus-daemon util-linux`.
+The packet test creates its own unprivileged user/network namespace and veth pair;
+it does not touch host interfaces/firewalls or require sudo. If user namespaces or
+required kernel modules are disabled, use a disposable VM with them enabled.
+Private D-Bus tests use a fake Polkit service and engine, not the host system bus.
+Staged installer tests use temporary DESTDIRs. They do not install files on the host.
 
-Optional isolated GNOME UI test (requires GNOME 50 test tooling and a working render
-node; it uses its own Shell session and redirects the system bus to a private bus):
+For GNOME 50 test tooling and a working render node:
 
 ```bash
 dbus-run-session -- env FMH_PRIVATE_BUS_TEST=1 bash tests/run-shell-smoke.sh
 ```
 
-It tests Quick Settings creation, disable/enable lifecycle, and actual GTK/libadwaita
-preferences construction and cleanup with the controller unavailable, without accessing
-the real hotspot. It does not validate live Wi-Fi or
-real administrator authentication. See USER_GUIDE.md for manual acceptance checks.
+This launches a nested compositor on its private test display and bus with a fake
+controller. It verifies actual checked/icon state for power and service transitions,
+extension lifecycle, and populated GTK device controls. It cannot validate real
+Wi-Fi drivers or real Polkit dialogs. See [manual acceptance](USER_GUIDE.md).
 
-After installation, these read-only commands help diagnose packaging:
+Read-only post-install diagnostics:
 
 ```bash
 gnome-extensions info mobile-hotspot@fedora-mobile-hotspot.local
-systemctl status fedora-mobile-hotspot-control.service
+systemctl status fedora-mobile-hotspot-control.service fedora-mobile-hotspot.service
 journalctl -u fedora-mobile-hotspot-control.service -b --no-pager
+pkaction --verbose --action-id org.fedoraproject.mobile-hotspot.power
+sudo nft list table netdev fmh_devices
+sudo tc -s filter show dev hotspot0 ingress
+sudo tc -s filter show dev hotspot0 egress
 ```
 
-## Uninstall the desktop integration
+## Rollback and removal
 
-As the desktop user:
+Stop sharing before removing enforcement components. Preserve a private backup of
+`/var/lib/fedora-mobile-hotspot/` and `/etc/fedora-mobile-hotspot.conf` if needed.
+Restore both `.previous` CLI copies and the previous engine unit together if rolling
+back the engine. Restore the matching desktop backend/extension from a previous
+Git revision and per-user backup. Restart the controller and log out/back in.
+Older versions do not understand or enforce device policies.
+
+Remove the desktop integration during maintenance:
 
 ```bash
 gnome-extensions disable mobile-hotspot@fedora-mobile-hotspot.local
-rm -r -- "${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/mobile-hotspot@fedora-mobile-hotspot.local"
-```
-
-Then remove only the desktop controller:
-
-```bash
-sudo systemctl stop fedora-mobile-hotspot-control.service
+sudo fedora-mobile-hotspot stop
+sudo systemctl disable --now fedora-mobile-hotspot-control.service
 sudo rm -- /usr/share/dbus-1/system-services/org.fedoraproject.MobileHotspot1.service
 sudo rm -- /etc/dbus-1/system.d/org.fedoraproject.MobileHotspot1.conf
 sudo rm -- /usr/share/polkit-1/actions/org.fedoraproject.mobile-hotspot.policy
 sudo rm -- /etc/systemd/system/fedora-mobile-hotspot-control.service
 sudo rm -r -- /usr/local/lib/fedora-mobile-hotspot
 sudo systemctl daemon-reload
+rm -r -- "${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/mobile-hotspot@fedora-mobile-hotspot.local"
 ```
 
-The hotspot engine, configuration, firewall objects, user extension backups and
-running hotspot remain available. Do not restart the system D-Bus daemon.
-
-To remove the engine as well, schedule downtime, run
-`sudo fedora-mobile-hotspot stop` first, then `sudo systemctl disable fedora-mobile-hotspot.service`.
-Remove the two installed `fedora-mobile-hotspot` scripts, its systemd service and
-`/etc/udev/rules.d/80-fedora-mobile-hotspot.rules`, then reload systemd and udev rules.
-Archive `/etc/fedora-mobile-hotspot.conf` privately or explicitly delete it. Review
-firewalld policy `fmh-out` and zone `fmh` before removing them; only remove project-owned
-objects after confirming no other configuration uses them. Preserve `.previous`
-files until you no longer need rollback. No automatic removal touches shared firewall
-state or credentials.
+The AP stop removes its dedicated interface and attached tc filters. The device
+nftables table can remain without an active interface hook; remove this project-only
+table using `sudo nft delete table netdev fmh_devices` if it exists. State data,
+credentials, engine, user backups and NAT/firewalld installation are preserved.
+Remove state explicitly only after privately archiving any needed policies/totals.
+For full engine removal, also disable its service and remove its installed CLI copies,
+unit, and udev rule; reload systemd and udev. Review only project-owned firewalld
+zone `fmh` and policy `fmh-out` before deleting them. Never flush shared firewall state.

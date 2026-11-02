@@ -39,47 +39,64 @@ sudo journalctl -u fedora-mobile-hotspot -n 60 --no-pager
 
 Unit tests simulate NetworkManager, regulatory restrictions, activation failure, rollback, routing conflicts, and startup readiness. `selftest` checks host services; connect a phone and test DHCP, DNS, Internet, and stop/restart separately. A successful ping is not guaranteed on networks that block ICMP.
 
-## GNOME Shell 50 desktop controls
+## GNOME Shell 50 desktop controls and device management
 
-A native GNOME 50 extension adds **Mobile Hotspot** to the Quick Settings grid
-alongside Wi-Fi and Bluetooth. It provides ON/OFF, service/AP status, associated-device
-count, error notifications, and a native settings window for SSID and a masked new
-password. Changes require administrator authorization through Polkit. Stored keys
-are never returned to the desktop. The existing hotspot engine remains responsible
-for all networking; its code structure is unchanged by the English translation.
+Quick Settings provides direct ON/OFF for active local sessions without repeated
+administrator prompts. The checked tile uses GNOME's accent, switches its icon,
+and tracks actual service/AP state. Settings show connected stations and saved
+device policies: DHCP names, MAC/IPv4, live rates, cumulative upload/download,
+observed duration, disconnect, block/unblock, bandwidth limits and combined quotas.
+Unavailable values are explicit. Device changes and network properties require
+briefly cached administrator authorization through a narrow Polkit/D-Bus API.
 
-For an already-installed working engine:
+The backend uses hostapd associations/ACLs, dnsmasq leases, nftables MAC counters
+and kernel quotas, and tc ingress/egress policers. Policies survive service restarts
+and are restored before hostapd accepts clients. The original Wi-Fi sharing engine
+retains its channel selection, upstream recovery and firewall behavior.
+
+Install/update during a maintenance window (omit stop on a fresh installation):
 
 ```bash
-sudo dnf install python3-dbus python3-gobject gtk4 libadwaita polkit gnome-extensions-app
+sudo dnf install python3-dbus python3-gobject gtk4 libadwaita polkit gnome-extensions-app iw iproute iproute-tc NetworkManager hostapd dnsmasq nftables
+sudo fedora-mobile-hotspot stop
+sudo bash install.sh
 sudo bash install-desktop.sh
 bash install-extension.sh
 ```
 
-Log out and back in, then:
+Log out/back in, then enable:
 
 ```bash
 gnome-extensions enable mobile-hotspot@fedora-mobile-hotspot.local
 ```
 
-The desktop installer does not restart or reconfigure the hotspot. The original
-`install.sh` is still used for a fresh engine installation or a scheduled upgrade
-of the translated CLI, and refuses to replace a running engine.
+Fresh installations should set a private key with `sudo fedora-mobile-hotspot configure`.
+Install both updated engine and backend for pre-association policy enforcement.
+The controller starts at boot; the AP starts only when requested unless separately
+enabled by an administrator. The extension installer backs up the previous copy.
 
-- [Architecture and security boundaries](docs/ARCHITECTURE.md)
-- [Dependencies, installation, testing, rollback and removal](docs/INSTALLATION.md)
-- [Usage, hardware limits, troubleshooting and manual acceptance tests](docs/USER_GUIDE.md)
+- [Architecture and authorization](docs/ARCHITECTURE.md)
+- [Device controls, Linux implementation and limitations](docs/DEVICE_MANAGEMENT.md)
+- [Installation, update, testing and removal](docs/INSTALLATION.md)
+- [User guide and manual acceptance](docs/USER_GUIDE.md)
+- [Validation results](docs/VALIDATION.md)
 - [Change history](CHANGELOG.md)
 
-Development checks (no live service changes):
+Development checks (isolated from the live hotspot):
 
 ```bash
 python3 -B -m unittest -v test_hotspot.py
 python3 -B -m unittest discover -s tests -v
+node tests/ui-state.mjs
 dbus-run-session -- python3 -B tests/private_bus.py
+python3 -B tests/kernel_devices.py
+dbus-run-session -- env FMH_PRIVATE_BUS_TEST=1 bash tests/run-shell-smoke.sh
 ```
 
-Only GNOME Shell 50 is declared supported. Placement follows GNOME's Quick Settings
-ordering. Settings edits require sharing to be off; they apply on the next start.
-Real wireless behavior, actual Polkit dialogs and reboot behavior require the manual
-maintenance-window tests in the user guide.
+Limits: MAC randomization/spoofing can evade identity-based policies; no automatic
+identity merging is attempted. Bandwidth limits drop excess packets rather than
+queueing them. Totals measure traffic at AP hooks, with protocol overhead, discovery
+and checkpoint gaps; they are not ISP billing totals. Duration is observed by the
+monitor. IPv6 Internet sharing and calendar quota resets are unsupported. Actual
+radio behavior, real Polkit session handling and reboot recovery still need the
+manual hardware checks documented in the user guide.
