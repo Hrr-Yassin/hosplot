@@ -79,7 +79,7 @@ def validate(c):
     try:
         net = ipaddress.ip_network(c["subnet"])
     except ValueError:
-        raise HotspotError(f"subnet invalide : {c['subnet']}")
+        raise HotspotError(f"Invalid subnet: {c['subnet']}")
     if net.version != 4 or net.prefixlen != 24 or not net.is_private:
         raise HotspotError("subnet: only a private IPv4 /24 network is supported.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,15}", c["ap_iface"]):
@@ -958,7 +958,7 @@ def cmd_doctor(cfg, live=False):
     elif be == "nftables":
         r.ok("nftables available for NAT") if sh(["nft", "list", "tables"])[0] == 0 else r.bad("nft unavailable (root required?)")
     else:
-        r.bad("Aucun backend NAT (ni firewalld ni nft)")
+        r.bad("No NAT backend (neither firewalld nor nft)")
     with tempfile.TemporaryDirectory() as d:
         Path(d, "t.conf").write_text(f"interface=lo\nlisten-address=127.0.0.1\nbind-interfaces\ndhcp-range={net[10]},{net[20]},12h\n")
         rc, _, err = sh(["dnsmasq", "--test", f"--conf-file={d}/t.conf"])

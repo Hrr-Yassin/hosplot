@@ -13,3 +13,8 @@ ProtectHome=yes
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=3
+StateDirectory=fedora-mobile-hotspot
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

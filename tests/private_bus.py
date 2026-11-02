@@ -22,9 +22,15 @@ class Policy(dbus.service.Object):
     @dbus.service.method('org.freedesktop.PolicyKit1.Authority',
                          in_signature='(sa{sv})sa{ss}us', out_signature='(bba{ss})')
     def CheckAuthorization(self, subject, action, details, flags, cancellation):
+        if not str(action).startswith('org.fedoraproject.mobile-hotspot.'):
+            return (False, False, {})
         assert subject[0] == 'system-bus-name' and str(subject[1]['name']).startswith(':')
         assert bool(flags) == action.endswith('manage')
-        return (self.allowed or not action.endswith('manage'), False, {})
+        return (self.allowed or action.endswith('read'), False, {})
+
+    @dbus.service.method('org.example.TestPolicy', in_signature='s', out_signature='')
+    def SetServiceState(self, state):
+        controller.controller.override = str(state)
 
     @dbus.service.method('org.example.TestPolicy', in_signature='b', out_signature='')
     def AllowManagement(self, allowed):
@@ -35,10 +41,12 @@ class FakeController:
     def __init__(self):
         self.enabled = False
         self.ssid = 'Test'
+        self.override = ''
 
     def status(self):
-        return json.dumps({'service': 'active' if self.enabled else 'inactive',
-                           'ssid': self.ssid, 'devices': -1})
+        return json.dumps({'service': self.override or ('active' if self.enabled else 'inactive'),
+                           'phase': self.override or ('running' if self.enabled else 'inactive'),
+                           'ssid': self.ssid, 'devices': 1, 'error': ''})
 
     def set_enabled(self, enabled):
         self.enabled = enabled
@@ -54,6 +62,23 @@ if len(sys.argv) > 1 and sys.argv[1] == 'server':
     bus = dbus.SessionBus()
     policy = Policy(bus)
     service.Controller = FakeController
+    class FakeDevices:
+        def __init__(self, controller):
+            pass
+        def snapshot(self):
+            return {'devices': [dict(mac='02:11:22:33:44:55', name='Test phone', ipv4='10.42.0.20',
+                connected=True, randomized=True, duration_seconds=12, upload_bps=100, download_bps=200,
+                upload_bytes=1000, download_bytes=2000, quota_reached=False,
+                policy=dict(blocked=False, upload_kbps=0, download_kbps=0, quota_bytes=0, quota_action='block'))],
+                'available': True, 'error': ''}
+        def set_policy(self, mac, policy):
+            pass
+        def reset_usage(self, mac):
+            pass
+        def disconnect(self, mac):
+            pass
+    service.Devices = FakeDevices
+    service.Service.monitor_devices = lambda self: None
     controller = service.Service(bus)
     GLib.MainLoop().run()
 else:
@@ -73,7 +98,10 @@ else:
         try:
             proxy = dbus.Interface(bus.get_object(service.NAME, service.PATH), service.NAME)
             assert json.loads(proxy.GetStatus(timeout=5))['ssid'] == 'Test'
-            for method, args in [('SetEnabled', (True,)), ('Configure', ('Name', 'test-password'))]:
+            for method, args in [('SetEnabled', (True,)), ('Configure', ('Name', 'test-password')),
+                                 ('SetDevicePolicy', ('02:11:22:33:44:55', '{}')),
+                                 ('DisconnectDevice', ('02:11:22:33:44:55',)),
+                                 ('ResetDeviceUsage', ('02:11:22:33:44:55',))]:
                 try:
                     getattr(proxy, method)(*args, timeout=5)
                 except dbus.DBusException as error:
@@ -84,6 +112,10 @@ else:
             policy = dbus.Interface(bus.get_object('org.freedesktop.PolicyKit1',
                 '/org/freedesktop/PolicyKit1/Authority'), 'org.example.TestPolicy')
             policy.AllowManagement(True)
+            assert json.loads(proxy.GetDevices(timeout=5))['available']
+            proxy.SetDevicePolicy('02:11:22:33:44:55', '{}', timeout=5)
+            proxy.DisconnectDevice('02:11:22:33:44:55', timeout=5)
+            proxy.ResetDeviceUsage('02:11:22:33:44:55', timeout=5)
             proxy.SetEnabled(True, timeout=5)
             assert json.loads(proxy.GetStatus(timeout=5))['service'] == 'active'
             proxy.Configure('Saved', 'test-password', timeout=5)

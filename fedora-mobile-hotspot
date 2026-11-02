@@ -678,10 +678,19 @@ class Hotspot:
         log(f"Starting AP '{self.cfg['ssid']}' on channel {freq_to_chan(freq)} ({freq} MHz).")
         self.ctrl.mkdir(parents=True, exist_ok=True)
         conf = RUN / "hostapd.conf"
-        conf.write_text(hostapd_conf(self.cfg, freq, self.country, self.ctrl))
+        policy_helper = Path('/usr/local/lib/fedora-mobile-hotspot/prepare.py')
+        configuration = hostapd_conf(self.cfg, freq, self.country, self.ctrl)
+        if policy_helper.exists():
+            write_state(phase="starting")
+            rc, _, _ = sh(['/usr/bin/python3', '-B', str(policy_helper)], timeout=90)
+            if rc:
+                raise HotspotError('Device policy preparation failed; refusing unprotected AP startup.',
+                                   'Inspect the controller installation and networking dependencies.')
+            configuration += f"deny_mac_file={RUN}/device-deny\nap_isolate=1\n"
+        conf.write_text(configuration)
         conf.chmod(0o600)
-        logf = open(RUN / "hostapd.log", "w")
-        self.hostapd = subprocess.Popen(["hostapd", str(conf)], stdout=logf, stderr=subprocess.STDOUT)
+        with open(RUN / "hostapd.log", "w") as logf:
+            self.hostapd = subprocess.Popen(["hostapd", str(conf)], stdout=logf, stderr=subprocess.STDOUT)
         self.pids()
         if not self.wait_enabled():
             tail = ""
@@ -699,7 +708,7 @@ class Hotspot:
             self.kill_hostapd()
             raise HotspotError(f"AP is on {real} MHz instead of {freq} MHz: the driver selected a different channel.")
         self.freq = freq
-        write_state(phase="running", freq=freq, channel=freq_to_chan(freq), error="", hint="")
+        write_state(phase="running", freq=freq, channel=freq_to_chan(freq), subnet=str(self.net), error="", hint="")
         log("AP active.")
 
     def kill_hostapd(self):
@@ -1096,7 +1105,7 @@ def cmd_doctor(cfg, live=False):
     elif be == "nftables":
         r.ok("nftables available for NAT") if sh(["nft", "list", "tables"])[0] == 0 else r.bad("nft unavailable (root required?)")
     else:
-        r.bad("Aucun backend NAT (ni firewalld ni nft)")
+        r.bad("No NAT backend (neither firewalld nor nft)")
     with tempfile.TemporaryDirectory() as d:
         Path(d, "t.conf").write_text(f"interface=lo\nlisten-address=127.0.0.1\nbind-interfaces\ndhcp-range={net[10]},{net[20]},12h\n")
         rc, _, err = sh(["dnsmasq", "--test", f"--conf-file={d}/t.conf"])

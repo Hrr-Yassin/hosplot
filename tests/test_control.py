@@ -63,7 +63,7 @@ class ControlTests(unittest.TestCase):
     def test_count_associated_devices_not_dhcp_leases(self):
         self.state.return_value = 'active'
         with patch.object(self.engine, 'read_state', return_value={'phase': 'running'}), \
-             patch.object(self.control, 'command', return_value=(0, 'aa:bb:cc:dd:ee:ff\nflags=1\n00:11:22:33:44:55\n')):
+             patch.object(self.control, 'command', return_value=(0, 'aa:bb:cc:dd:ee:ff\nflags=[ASSOC]\n00:11:22:33:44:55\nflags=[ASSOC]\n02:00:00:00:00:01\nflags=[AUTH]\n')):
             self.assertEqual(json.loads(self.control.status())['devices'], 2)
 
     def test_command_failure_sanitized(self):

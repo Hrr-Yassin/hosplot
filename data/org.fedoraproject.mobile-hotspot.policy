@@ -7,9 +7,14 @@
     <message>Authentication is required to read mobile hotspot status.</message>
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
   </action>
+  <action id="org.fedoraproject.mobile-hotspot.power">
+    <description>Turn the mobile hotspot on or off</description>
+    <message>Authorization is required to control mobile hotspot power.</message>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+  </action>
   <action id="org.fedoraproject.mobile-hotspot.manage">
     <description>Control and configure the mobile hotspot</description>
     <message>Administrator authentication is required to change the mobile hotspot.</message>
-    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin_keep</allow_active></defaults>
   </action>
 </policyconfig>

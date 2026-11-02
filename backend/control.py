@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import threading
+from devices import associated_macs
 
 ENGINE = Path('/usr/local/sbin/fedora-mobile-hotspot')
 
@@ -53,7 +54,7 @@ class Controller:
             rc, out = self.command(['hostapd_cli', '-p', str(self.engine.RUN / 'hostapd'),
                                     '-i', cfg['ap_iface'], 'all_sta'])
             if rc == 0 and 'FAIL' not in out:
-                count = len(re.findall(r'(?mi)^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$', out))
+                count = len(associated_macs(out))
         # Explicit allowlist: never serialize configuration or raw state/error output.
         return json.dumps({'service': service, 'phase': state.get('phase', service),
                            'ssid': cfg['ssid'], 'devices': count,
