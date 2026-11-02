@@ -1,0 +1,7 @@
+{
+  "uuid": "mobile-hotspot@fedora-mobile-hotspot.local",
+  "name": "Fedora Mobile Hotspot",
+  "description": "Control the existing Fedora Mobile Hotspot service from Quick Settings.",
+  "shell-version": ["50"],
+  "version": 1
+}

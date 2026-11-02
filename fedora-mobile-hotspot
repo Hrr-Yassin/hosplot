@@ -1073,7 +1073,7 @@ def cmd_doctor(cfg, live=False):
     elif flags:
         r.warning(f"{f} MHz is marked {sorted(flags)}: AP may be rejected on this channel")
     else:
-        r.ok(f"AP autorisé sur le channel {freq_to_chan(f)}")
+        r.ok(f"AP allowed on channel {freq_to_chan(f)}")
     c = cfg["country"].upper() if cfg["country"] != "auto" else regdom(phy)
     (r.ok if c else r.warning)(f"Regulatory domain : {c}" if c else "Unknown/world regulatory domain (set `country`)")
     r.ok("NM_UNMANAGED udev rule installede") if UDEV_RULE.exists() else r.warning("udev rule missing (rerun install.sh)")

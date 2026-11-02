@@ -1,9 +1,9 @@
 #!/usr/bin/python3
 # -*- coding: utf-8 -*-
-"""fedora-mobile-hotspot : STA + AP simultanés sur UNE radio Wi-Fi (nl80211 / mac80211).
+"""fedora-mobile-hotspot : Simultaneous STA + AP on ONE Wi-Fi radio (nl80211 / mac80211).
 
-Architecture : NetworkManager = STA (upstream), hostapd = AP sur un VIF dédié,
-dnsmasq = DHCP/DNS, firewalld (zone+policy) ou nftables = NAT, systemd = orchestration.
+Architecture : NetworkManager = STA (upstream), hostapd = AP on a dedicated VIF,
+dnsmasq = DHCP/DNS, firewalld (zone+policy) or nftables = NAT, systemd = orchestration.
 """
 import argparse
 import configparser
@@ -39,10 +39,10 @@ DEFAULTS = {
     "ap_iface": "hotspot0",
     "sta_iface": "auto",
     "ap_mac": "auto",
-    "subnet": "10.42.0.0/24",    # seul /24 privé supporté
-    "dns_servers": "auto",       # auto = résolveurs de l'upstream ; sinon "1.1.1.1,9.9.9.9"
+    "subnet": "10.42.0.0/24",    # only private /24 supported
+    "dns_servers": "auto",       # auto = upstream resolvers; otherwise "1.1.1.1,9.9.9.9"
     "max_clients": "8",
-    "grace_seconds": "15",       # tolérance avant de libérer le canal si l'upstream tombe
+    "grace_seconds": "15",       # tolerance before releasing the channel if upstream drops
     "poll_seconds": "2",
 }
 
@@ -61,19 +61,19 @@ def sh(cmd, timeout=15, input=None):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=input)
     except FileNotFoundError:
-        return 127, "", f"{cmd[0]}: commande introuvable"
+        return 127, "", f"{cmd[0]}: command not found"
     except subprocess.TimeoutExpired:
-        return 124, "", f"délai dépassé: {' '.join(cmd)}"
+        return 124, "", f"timeout exceeded: {' '.join(cmd)}"
     return p.returncode, p.stdout, p.stderr
 
 
 # ----------------------------------------------------------------------------- config
 def validate(c):
     if not 1 <= len(c["ssid"].encode()) <= 32:
-        raise HotspotError("SSID invalide : 1 à 32 octets requis.")
+        raise HotspotError("Invalid SSID: 1 to 32 bytes required.")
     p = c["passphrase"]
     if not 8 <= len(p) <= 63 or not all(32 <= ord(ch) < 127 for ch in p):
-        raise HotspotError("Clé WPA invalide : 8 à 63 caractères ASCII imprimables.")
+        raise HotspotError("Invalid WPA key: 8 to 63 printable ASCII characters.")
     if c["security"] not in ("wpa2", "wpa3-transition"):
         raise HotspotError("security doit valoir 'wpa2' ou 'wpa3-transition'.")
     try:
@@ -81,12 +81,12 @@ def validate(c):
     except ValueError:
         raise HotspotError(f"subnet invalide : {c['subnet']}")
     if net.version != 4 or net.prefixlen != 24 or not net.is_private:
-        raise HotspotError("subnet : seul un réseau IPv4 privé en /24 est supporté.")
+        raise HotspotError("subnet: only a private IPv4 /24 network is supported.")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,15}", c["ap_iface"]):
-        raise HotspotError("ap_iface invalide (1 à 15 caractères alphanumériques).")
+        raise HotspotError("Invalid ap_iface (1 to 15 alphanumeric characters).")
     for k in ("max_clients", "grace_seconds", "poll_seconds"):
         if not c[k].isdigit() or int(c[k]) < 1:
-            raise HotspotError(f"{k} doit être un entier positif.")
+            raise HotspotError(f"{k} must be a positive integer.")
 
 
 def load_config(path=CONF):
@@ -114,7 +114,7 @@ def freq_to_chan(f):
         return (f - 5000) // 5
     if f >= 5955:
         return (f - 5950) // 5
-    raise ValueError(f"fréquence inconnue : {f}")
+    raise ValueError(f"unknown frequency : {f}")
 
 
 def band_of(f):
@@ -213,7 +213,7 @@ def parse_combos(text):
 
 
 def find_sta_ap_combo(combos):
-    """Meilleure combinaison offrant au moins 1 managed ET 1 AP simultanés."""
+    """Best combination offering at least one managed interface AND one simultaneous AP."""
     best = None
     for c in combos:
         mg = [(t, n) for t, n in c["groups"] if "managed" in t]
@@ -257,25 +257,25 @@ def find_sta(cfg):
     devs = iw_devs()
     if cfg["sta_iface"] != "auto":
         if cfg["sta_iface"] not in devs:
-            raise HotspotError(f"Interface STA '{cfg['sta_iface']}' introuvable.", "Vérifier `iw dev`.")
+            raise HotspotError(f"STA interface '{cfg['sta_iface']}' not found.", "Check `iw dev`.")
         names = [cfg["sta_iface"]]
     else:
         names = [n for n, d in devs.items() if d["type"] == "managed" and n != cfg["ap_iface"]]
     if not names:
-        raise HotspotError("Aucune interface Wi-Fi en mode managed détectée.", "Vérifier `iw dev` et rfkill.")
+        raise HotspotError("No managed Wi-Fi interface detected.", "Check `iw dev` and rfkill.")
     for n in names:
         link = sta_link(n)
         if link:
             return n, devs[n]["phy"], link
-    raise HotspotError(f"{names[0]} n'est connectée à aucun réseau Wi-Fi : pas de canal upstream à suivre.",
-                       "Connecte-toi d'abord au Wi-Fi (nmcli device wifi connect ...), puis relance.")
+    raise HotspotError(f"{names[0]} is not connected to Wi-Fi: no upstream channel to follow.",
+                       "Connect to Wi-Fi first (nmcli device wifi connect ...), then retry.")
 
 
 # ----------------------------------------------------------------------------- hostapd
 def hostapd_conf(cfg, freq, country, ctrl_dir):
     ch, band = freq_to_chan(freq), band_of(freq)
     if band == "6":
-        raise HotspotError("Upstream en 6 GHz : non supporté par cet outil (l'AX200 n'a pas de 6 GHz).")
+        raise HotspotError("6 GHz upstream: unsupported by this tool (AX200 does not support 6 GHz).")
     L = [f"interface={cfg['ap_iface']}", "driver=nl80211", f"ctrl_interface={ctrl_dir}", "ctrl_interface_group=0",
          f"ssid={cfg['ssid']}", "utf8_ssid=1", f"hw_mode={'g' if band == '2.4' else 'a'}", f"channel={ch}",
          "ieee80211n=1", "ht_capab=[SHORT-GI-20]", "wmm_enabled=1", "beacon_int=100", "dtim_period=2",
@@ -292,22 +292,22 @@ def hostapd_conf(cfg, freq, country, ctrl_dir):
 
 HOSTAPD_DIAG = [
     (r"Could not read interface .* flags|No such device",
-     "L'interface AP n'existe pas (ou plus) au lancement de hostapd.",
-     "Le VIF a été supprimé entre sa création et hostapd. Voir `journalctl -u NetworkManager | grep hotspot0`."),
+     "The AP interface does not exist when hostapd starts.",
+     "The VIF was removed before hostapd started. See `journalctl -u NetworkManager | grep hotspot0`."),
     (r"not allowed for AP|Channel \d+ .*not allowed|no IR|NO_IR|DFS|radar",
-     "Le canal de l'upstream n'est pas autorisé pour émettre un AP (règle réglementaire : NO-IR / DFS).",
-     "Connecte l'upstream sur un canal 2.4 GHz ou sur un canal 5 GHz non-DFS autorisé en AP."),
+     "The upstream channel does not allow AP transmission (regulatory restriction: NO-IR / DFS).",
+     "Connect upstream on a 2.4 GHz channel or a non-DFS 5 GHz channel that permits AP transmission."),
     (r"Failed to set beacon parameters|Could not set channel|Device or resource busy|\(-16\)",
-     "Le pilote refuse de démarrer l'AP sur ce canal : la combinaison STA+AP impose un canal unique "
-     "identique à celui de la connexion upstream.",
-     "Vérifier que le STA est bien sur la même fréquence (`iw dev wlp58s0 link`) et qu'aucun autre VIF n'occupe la radio."),
+     "The driver refuses to start the AP on this channel: STA+AP requires a single channel "
+     "matching the upstream connection.",
+     "Check that STA uses the same frequency (`iw dev <interface> link`) and no other VIF occupies the radio."),
     (r"Operation not supported|into AP mode|does not support AP|Driver does not support",
-     "Le pilote a refusé le mode AP sur ce VIF.",
-     "Vérifier `iw dev hotspot0 info` : type doit être 'AP'. Si 'managed', NetworkManager/wpa_supplicant l'a repris."),
+     "The driver rejected AP mode on this VIF.",
+     "Check `iw dev hotspot0 info`: type must be 'AP'. If 'managed', NetworkManager/wpa_supplicant reclaimed it."),
     (r"Address already in use|Failed to bind",
-     "Un socket de contrôle ou un port est déjà utilisé.", "Un autre hostapd tourne-t-il ? `pgrep -a hostapd`."),
+     "A control socket or port is already in use.", "Is another hostapd running? `pgrep -a hostapd`."),
     (r"Line \d+:|Configuration file.*failed|invalid",
-     "Erreur de configuration hostapd.", "Voir /run/fedora-mobile-hotspot/hostapd.log."),
+     "hostapd configuration error.", "See /run/fedora-mobile-hotspot/hostapd.log."),
 ]
 
 
@@ -315,10 +315,10 @@ def hostapd_diagnose(tail):
     for rx, msg, hint in HOSTAPD_DIAG:
         if re.search(rx, tail, re.I):
             return msg, hint
-    return "hostapd n'a pas pu initialiser l'interface.", "Voir /run/fedora-mobile-hotspot/hostapd.log."
+    return "hostapd could not initialize the interface.", "See /run/fedora-mobile-hotspot/hostapd.log."
 
 
-# ----------------------------------------------------------------------------- état / processus
+# ----------------------------------------------------------------------------- state / processes
 def read_state():
     try:
         return json.loads(STATE.read_text())
@@ -379,7 +379,7 @@ table inet {NFT_TABLE} {{
 """
     rc, _, err = sh(["nft", "-f", "-"], input=rules)
     if rc:
-        raise HotspotError(f"nftables a refusé la configuration NAT : {err.strip()}")
+        raise HotspotError(f"nftables rejected the NAT configuration : {err.strip()}")
 
 
 def fw_backend():
@@ -401,15 +401,15 @@ def fw_up(cfg):
     if be == "firewalld":
         zone_ok, pol_ok = fw_objects_present()
         if not (zone_ok and pol_ok):
-            raise HotspotError("firewalld actif mais la zone/policy 'fmh' est absente : le trafic du hotspot serait bloqué.",
-                               "Exécuter : sudo fedora-mobile-hotspot install-firewall")
+            raise HotspotError("firewalld is active but the 'fmh' zone/policy is missing: hotspot traffic would be blocked.",
+                               "Run: sudo fedora-mobile-hotspot install-firewall")
         rc, _, err = sh(["firewall-cmd", "--zone", FW_ZONE, "--change-interface", cfg["ap_iface"]])
         if rc:
-            raise HotspotError(f"firewalld : impossible d'affecter {cfg['ap_iface']} à la zone {FW_ZONE} : {err.strip()}")
+            raise HotspotError(f"firewalld: cannot assign {cfg['ap_iface']} to zone {FW_ZONE} : {err.strip()}")
     elif be == "nftables":
         nft_apply(cfg)
     else:
-        raise HotspotError("Ni firewalld ni nft disponibles : impossible de configurer le NAT.",
+        raise HotspotError("Neither firewalld nor nft is available: cannot configure NAT.",
                            "sudo dnf install nftables")
     return be
 
@@ -421,7 +421,7 @@ def fw_down(cfg):
 
 
 def cleanup(cfg):
-    """Idempotent : peut être appelé après un crash (ExecStopPost) ou manuellement."""
+    """Idempotent: can be called after a crash (ExecStopPost) or manually."""
     st = read_state()
     for name, comm in (("hostapd", "hostapd"), ("dnsmasq", "dnsmasq")):
         kill_pid(st.get("pids", {}).get(name), comm)
@@ -440,24 +440,24 @@ def cleanup(cfg):
         write_state(phase="stopped", pids={}, ipfwd_prev=None)
 
 
-# ----------------------------------------------------------------------------- préconditions
+# ----------------------------------------------------------------------------- preconditions
 def need_root():
     if os.geteuid() != 0:
-        raise HotspotError("Droits root requis.", "Relancer avec sudo.")
+        raise HotspotError("Root privileges required.", "Run again with sudo.")
 
 
 def need_tools():
     for t in ("iw", "ip", "hostapd", "hostapd_cli", "dnsmasq"):
         if not shutil.which(t):
-            raise HotspotError(f"Outil manquant : {t}", "sudo dnf install iw hostapd dnsmasq iproute")
+            raise HotspotError(f"Missing tool : {t}", "sudo dnf install iw hostapd dnsmasq iproute")
 
 
 def dfs_error(freq, ssid):
     return HotspotError(
-        f"L'upstream est sur le canal {freq_to_chan(freq)} ({freq} MHz), un canal DFS (détection radar) : "
-        f"iwlwifi ne peut pas y émettre un AP.",
-        f'Force l\'upstream en 2.4 GHz : nmcli connection modify "{ssid}" 802-11-wireless.band bg '
-        f'&& nmcli connection up "{ssid}"  (puis relance start)')
+        f"Upstream uses channel {freq_to_chan(freq)} ({freq} MHz), a DFS (radar detection) channel: "
+        f"iwlwifi cannot transmit an AP there.",
+        f'Set upstream to 2.4 GHz: nmcli connection modify "{ssid}" 802-11-wireless.band bg '
+        f'&& nmcli connection up "{ssid}"  (then retry start)')
 
 
 def preflight(cfg):
@@ -466,38 +466,38 @@ def preflight(cfg):
     sta, phy, link = find_sta(cfg)
     text = phy_text(phy)
     if "AP" not in parse_modes(text):
-        raise HotspotError(f"Le pilote de {sta} ne supporte pas le mode AP.")
+        raise HotspotError(f"The driver for {sta} does not support AP mode.")
     combo = find_sta_ap_combo(parse_combos(text))
     if not combo:
-        raise HotspotError("STA+AP non supporté par le pilote : aucune combinaison { managed } + { AP } annoncée.",
-                           "Voir `iw phy phyN info`, section 'valid interface combinations'.")
+        raise HotspotError("STA+AP unsupported by the driver: no { managed } + { AP } combination advertised.",
+                           "See `iw phy phyN info`, section 'valid interface combinations'.")
     freq, notes = link["freq"], []
     if combo["channels"] <= 1:
-        notes.append("Le pilote supporte STA+AP mais uniquement sur un canal commun.")
-    notes.append(f"Le réseau upstream utilise le canal {freq_to_chan(freq)} ({freq} MHz) ; "
-                 f"l'AP sera configuré sur le même canal.")
+        notes.append("The driver supports STA+AP on a shared channel only.")
+    notes.append(f"The upstream network uses channel {freq_to_chan(freq)} ({freq} MHz) ; "
+                 f"the AP will use the same channel.")
     flags = parse_freq_flags(text).get(freq, set())
     if "disabled" in flags:
-        raise HotspotError(f"Le canal upstream {freq} MHz est désactivé par la réglementation : aucun AP possible.")
+        raise HotspotError(f"Upstream channel {freq} MHz is disabled by regulations: AP unavailable.")
     if "radar" in flags:
         raise dfs_error(freq, link["ssid"])
     if "no-ir" in flags:
-        notes.append(f"Attention : {freq} MHz est marqué {sorted(flags)} ; le noyau peut refuser l'AP sur ce canal.")
+        notes.append(f"Warning: {freq} MHz is marked {sorted(flags)}; the kernel may reject AP transmission on this channel.")
     if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active":
-        raise HotspotError("hostapd.service (système) est actif et entrerait en conflit.",
+        raise HotspotError("System hostapd.service is active and would conflict.",
                            "sudo systemctl disable --now hostapd")
     net, gw, _, _ = net_of(cfg)
     rc, out, _ = sh(["ip", "-4", "-o", "addr", "show", "dev", sta])
     for m in re.finditer(r"inet (\S+)", out):
         if ipaddress.ip_interface(m.group(1)).ip in net:
-            raise HotspotError(f"Le sous-réseau du hotspot {net} chevauche l'adresse de {sta} ({m.group(1)}).",
-                               "Changer `subnet` dans /etc/fedora-mobile-hotspot.conf.")
+            raise HotspotError(f"Hotspot subnet {net} overlaps the address of {sta} ({m.group(1)}).",
+                               "Change `subnet` in /etc/fedora-mobile-hotspot.conf.")
     if not UDEV_RULE.exists():
-        notes.append("Règle udev NM_UNMANAGED absente : NetworkManager pourrait reprendre le VIF (relancer install.sh).")
+        notes.append("NM_UNMANAGED udev rule missing: NetworkManager could reclaim the VIF (rerun install.sh).")
     return {"sta": sta, "phy": phy, "link": link, "combo": combo, "notes": notes}
 
 
-# ----------------------------------------------------------------------------- orchestrateur
+# ----------------------------------------------------------------------------- orchestrator
 class Hotspot:
     def __init__(self, cfg, plan):
         self.cfg, self.plan = cfg, plan
@@ -516,7 +516,7 @@ class Hotspot:
     # -- VIF
     def create_vif(self):
         if self.ap in iw_devs():
-            log(f"VIF résiduel {self.ap} détecté : suppression.")
+            log(f"Residual VIF {self.ap} detected: removing.")
             sh(["ip", "link", "set", self.ap, "down"])
             sh(["iw", "dev", self.ap, "del"])
         cmd = ["iw", "phy", f"phy{self.phy}", "interface", "add", self.ap, "type", "__ap"]
@@ -524,13 +524,13 @@ class Hotspot:
             cmd += ["addr", self.cfg["ap_mac"]]
         rc, _, err = sh(cmd)
         if rc:
-            raise HotspotError(f"Impossible de créer le VIF AP : {err.strip()}",
-                               "Vérifier que `iw phy` annonce AP et que la radio n'est pas bloquée (rfkill).")
+            raise HotspotError(f"Cannot create AP VIF : {err.strip()}",
+                               "Check that `iw phy` advertises AP and the radio is not blocked (rfkill).")
         sh(["nmcli", "device", "set", self.ap, "managed", "no"])
-        time.sleep(1.0)  # laisse à NM/wpa_supplicant le temps de réagir s'ils comptaient le reprendre
+        time.sleep(1.0)  # allow NM/wpa_supplicant time to react if they intend to reclaim it
         d = iw_devs().get(self.ap)
         if not d:
-            raise HotspotError("Le VIF AP a disparu juste après sa création.")
+            raise HotspotError("The AP VIF disappeared immediately after creation.")
         if d["type"] != "AP":
             sh(["ip", "link", "set", self.ap, "down"])
             sh(["iw", "dev", self.ap, "set", "type", "__ap"])
@@ -538,9 +538,9 @@ class Hotspot:
             d = iw_devs().get(self.ap, {})
             if d.get("type") != "AP":
                 raise HotspotError(
-                    f"Le VIF {self.ap} a été repassé en mode '{d.get('type')}' : NetworkManager contrôle actuellement cette interface.",
-                    "Vérifier la règle udev NM_UNMANAGED (install.sh) et `nmcli device status`.")
-        log(f"VIF {self.ap} créé (type AP) sur phy{self.phy}, STA = {self.sta}.")
+                    f"VIF {self.ap} reverted to '{d.get('type')}' mode: NetworkManager currently controls this interface.",
+                    "Check the NM_UNMANAGED udev rule (install.sh) and `nmcli device status`.")
+        log(f"VIF {self.ap} created (type AP) on phy{self.phy}, STA = {self.sta}.")
 
     # -- AP
     def wait_enabled(self, timeout=12):
@@ -554,7 +554,7 @@ class Hotspot:
         return False
 
     def start_ap(self, freq):
-        log(f"Démarrage de l'AP '{self.cfg['ssid']}' canal {freq_to_chan(freq)} ({freq} MHz).")
+        log(f"Starting AP '{self.cfg['ssid']}' channel {freq_to_chan(freq)} ({freq} MHz).")
         self.ctrl.mkdir(parents=True, exist_ok=True)
         conf = RUN / "hostapd.conf"
         conf.write_text(hostapd_conf(self.cfg, freq, self.country, self.ctrl))
@@ -576,7 +576,7 @@ class Hotspot:
         real = iw_devs().get(self.ap, {}).get("freq")
         if real and real != freq:
             self.kill_hostapd()
-            raise HotspotError(f"L'AP est sur {real} MHz au lieu de {freq} MHz : le pilote a imposé un autre canal.")
+            raise HotspotError(f"AP uses {real} MHz instead of {freq} MHz: the driver forced another channel.")
         self.freq = freq
         write_state(phase="running", freq=freq, channel=freq_to_chan(freq), error="", hint="")
         log("AP actif.")
@@ -594,22 +594,22 @@ class Hotspot:
 
     def stop_ap(self):
         self.kill_hostapd()
-        sh(["ip", "link", "set", self.ap, "down"])  # libère le contexte de canal côté mac80211
+        sh(["ip", "link", "set", self.ap, "down"])  # release the mac80211 channel context
         self.freq = None
 
     def follow_channel(self, freq):
-        log(f"L'upstream a changé de canal : {freq_to_chan(self.freq)} -> {freq_to_chan(freq)}.")
+        log(f"Upstream changed channel : {freq_to_chan(self.freq)} -> {freq_to_chan(freq)}.")
         if band_of(freq) == band_of(self.freq):
             sh(["hostapd_cli", "-p", str(self.ctrl), "-i", self.ap, "chan_switch", "5", str(freq), "ht"])
             time.sleep(2.5)
             if iw_devs().get(self.ap, {}).get("freq") == freq:
                 self.freq = freq
                 write_state(freq=freq, channel=freq_to_chan(freq))
-                log("Bascule de canal (CSA) réussie, les clients restent associés.")
+                log("Channel switch (CSA) succeeded; clients remain associated.")
                 return
-            log("CSA sans effet : redémarrage de l'AP (les clients se reconnecteront).")
+            log("CSA had no effect: restarting AP (clients will reconnect).")
         else:
-            log("Changement de bande : redémarrage de l'AP (les clients se reconnecteront).")
+            log("Band changed: restarting AP (clients will reconnect).")
         self.stop_ap()
         self.start_ap(freq)
 
@@ -634,17 +634,17 @@ class Hotspot:
         time.sleep(0.8)
         if self.dnsmasq.poll() is not None:
             self.dnsmasq = None
-            raise HotspotError("dnsmasq n'a pas pu démarrer (DHCP/DNS).",
-                               "Port 53/67 déjà pris sur 10.42.0.1 ? (hotspot NetworkManager actif ?) `ss -lunp | grep -E ':53|:67'`")
+            raise HotspotError("dnsmasq failed to start (DHCP/DNS).",
+                               "Port 53/67 already in use on 10.42.0.1? (NetworkManager hotspot active?) `ss -lunp | grep -E ':53|:67'`")
 
-    # -- cycle de vie
+    # -- lifecycle
     def setup_system(self):
         p = Path("/proc/sys/net/ipv4/ip_forward")
         if read_state().get("ipfwd_prev") is None:
             write_state(ipfwd_prev=p.read_text().strip())
         p.write_text("1")
         be = fw_up(self.cfg)
-        log(f"Forwarding IPv4 activé, NAT/pare-feu via {be}.")
+        log(f"IPv4 forwarding enabled, NAT/firewall via {be}.")
 
     def run(self):
         write_state(phase="starting", sta=self.sta, ap=self.ap, ssid=self.cfg["ssid"], error="", hint="",
@@ -666,11 +666,11 @@ class Hotspot:
             if self.stopping:
                 break
             if self.hostapd and self.hostapd.poll() is not None:
-                log(f"hostapd s'est arrêté (code {self.hostapd.returncode}).")
+                log(f"hostapd stopped (code {self.hostapd.returncode}).")
                 self.hostapd = None
                 self.pids()
             if self.dnsmasq and self.dnsmasq.poll() is not None:
-                log("dnsmasq s'est arrêté, relance.")
+                log("dnsmasq stopped; restarting.")
                 self.dnsmasq = None
             if self.dnsmasq is None and self.freq:
                 try:
@@ -683,8 +683,8 @@ class Hotspot:
                 lost = lost or now
                 write_state(upstream="perdu")
                 if self.hostapd and now - lost > grace:
-                    log(f"Upstream perdu depuis plus de {grace}s : l'AP est arrêté pour libérer le canal "
-                        f"(NetworkManager pourra se reconnecter sur n'importe quel canal).")
+                    log(f"Upstream lost for more than {grace}s: stopping AP to free the channel "
+                        f"(NetworkManager can reconnect on any channel).")
                     self.stop_ap()
                     write_state(phase="waiting-upstream")
                 continue
@@ -719,7 +719,7 @@ def cmd_run(cfg):
         plan = preflight(cfg)
     except HotspotError as e:
         write_state(phase="error", error=e.msg, hint=e.hint)
-        log(f"ERREUR : {e.msg} {e.hint}")
+        log(f"ERROR : {e.msg} {e.hint}")
         return 2
     hs = Hotspot(cfg, plan)
     signal.signal(signal.SIGTERM, lambda *_: setattr(hs, "stopping", True))
@@ -729,7 +729,7 @@ def cmd_run(cfg):
         return 0
     except HotspotError as e:
         write_state(phase="error", error=e.msg, hint=e.hint)
-        log(f"ERREUR : {e.msg} {e.hint}")
+        log(f"ERROR : {e.msg} {e.hint}")
         return 2
     finally:
         hs.kill_hostapd()
@@ -738,7 +738,7 @@ def cmd_run(cfg):
         cleanup(cfg)
 
 
-# ----------------------------------------------------------------------------- commandes utilisateur
+# ----------------------------------------------------------------------------- user commands
 def is_active():
     return sh(["systemctl", "is-active", UNIT])[1].strip() == "active"
 
@@ -746,25 +746,25 @@ def is_active():
 def cmd_start(cfg):
     need_root()
     if is_active():
-        print("Déjà actif. `fedora-mobile-hotspot status` pour les détails.")
+        print("Already active. Run `fedora-mobile-hotspot status` for details.")
         return 0
     plan = preflight(cfg)
     for n in plan["notes"]:
         print(f"[INFO] {n}")
     rc, _, err = sh(["systemctl", "start", UNIT])
     if rc:
-        raise HotspotError(f"systemctl start a échoué : {err.strip()}", "Voir `journalctl -u fedora-mobile-hotspot`.")
+        raise HotspotError(f"systemctl start failed : {err.strip()}", "See `journalctl -u fedora-mobile-hotspot`.")
     t = time.time()
     while time.time() - t < 30:
         st = read_state()
         if st.get("phase") == "running":
-            print(f"[OK] Hotspot '{st['ssid']}' actif sur le canal {st['channel']} (STA {st['sta']} conservé, "
-                  f"AP {st['ap']}, passerelle {net_of(cfg)[1]}).")
+            print(f"[OK] Hotspot '{st['ssid']}' active on channel {st['channel']} (STA {st['sta']} retained, "
+                  f"AP {st['ap']}, gateway {net_of(cfg)[1]}).")
             return 0
         if st.get("phase") == "error":
             raise HotspotError(st.get("error", "erreur inconnue"), st.get("hint", ""))
         time.sleep(0.5)
-    raise HotspotError("Le hotspot n'est pas passé à l'état 'running' en 30 s.", "journalctl -u fedora-mobile-hotspot -n 50")
+    raise HotspotError("The hotspot did not reach the 'running' state within 30 seconds.", "journalctl -u fedora-mobile-hotspot -n 50")
 
 
 def cmd_stop(cfg):
@@ -772,31 +772,31 @@ def cmd_stop(cfg):
     sh(["systemctl", "stop", UNIT], timeout=40)
     cleanup(cfg)
     ap_gone = cfg["ap_iface"] not in iw_devs()
-    print("[OK] Hotspot arrêté, VIF supprimé, NAT retiré, forwarding restauré." if ap_gone
-          else f"[WARN] {cfg['ap_iface']} existe encore.")
+    print("[OK] Hotspot stopped, VIF removed, NAT removed, forwarding restored." if ap_gone
+          else f"[WARN] {cfg['ap_iface']} still exists.")
     return 0
 
 
 def cmd_status(cfg):
     st = read_state()
-    print(f"Service : {sh(['systemctl', 'is-active', UNIT])[1].strip() or 'inconnu'}")
+    print(f"Service : {sh(['systemctl', 'is-active', UNIT])[1].strip() or 'unknown'}")
     if not st:
-        print("Aucun état en cours.")
+        print("No current state.")
         return 0
     print(f"Phase   : {st.get('phase')}")
-    for k, lbl in (("sta", "STA"), ("ap", "AP"), ("ssid", "SSID"), ("channel", "Canal AP"), ("upstream", "Upstream")):
+    for k, lbl in (("sta", "STA"), ("ap", "AP"), ("ssid", "SSID"), ("channel", "AP channel"), ("upstream", "Upstream")):
         if st.get(k):
             print(f"{lbl:8}: {st[k]}")
     if st.get("error"):
-        print(f"Erreur  : {st['error']}\nAstuce  : {st.get('hint', '')}")
+        print(f"Error   : {st['error']}\nHint    : {st.get('hint', '')}")
     if st.get("phase") == "running":
         out = sh(["hostapd_cli", "-p", str(RUN / "hostapd"), "-i", cfg["ap_iface"], "all_sta"])[1]
         n = len(re.findall(r"(?m)^([0-9a-f]{2}:){5}[0-9a-f]{2}$", out))
-        print(f"Clients : {n} associé(s)")
+        print(f"Clients : {n} associated")
         try:
             for l in (RUN / "dnsmasq.leases").read_text().splitlines():
                 p = l.split()
-                print(f"  bail  : {p[2]}  {p[1]}  {p[3] if len(p) > 3 else ''}")
+                print(f"  lease : {p[2]}  {p[1]}  {p[3] if len(p) > 3 else ''}")
         except OSError:
             pass
     return 0
@@ -812,27 +812,27 @@ def cmd_configure(cfg, args):
         if args.country: cur["country"] = args.country
     else:
         cur["ssid"] = input(f"SSID [{cur['ssid']}] : ").strip() or cur["ssid"]
-        p = getpass.getpass("Clé WPA (8-63 car., vide = inchangée) : ")
+        p = getpass.getpass("WPA key (8-63 characters, empty = unchanged) : ")
         cur["passphrase"] = p or cur["passphrase"]
-        s = input(f"Sécurité wpa2|wpa3-transition [{cur['security']}] : ").strip()
+        s = input(f"Security wpa2|wpa3-transition [{cur['security']}] : ").strip()
         cur["security"] = s or cur["security"]
-        c = input(f"Code pays [{cur['country']}] (auto = lu depuis iw reg) : ").strip()
+        c = input(f"Country code [{cur['country']}] (auto = read from iw reg) : ").strip()
         cur["country"] = c or cur["country"]
     validate(cur)
     cp = configparser.ConfigParser(interpolation=None)
     cp["hotspot"] = cur
     fd = os.open(CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write("# Généré par `fedora-mobile-hotspot configure`\n")
+        f.write("# Generated by `fedora-mobile-hotspot configure`\n")
         cp.write(f)
-    print(f"[OK] Configuration écrite dans {CONF}. Redémarrer : fedora-mobile-hotspot stop && fedora-mobile-hotspot start")
+    print(f"[OK] Configuration written to {CONF}. Restart : fedora-mobile-hotspot stop && fedora-mobile-hotspot start")
     return 0
 
 
 def cmd_install_firewall(cfg):
     need_root()
     if fw_backend() != "firewalld":
-        print("[INFO] firewalld inactif : rien à installer (nftables sera utilisé).")
+        print("[INFO] firewalld inactive: nothing to install (nftables will be used).")
         return 0
     zone_ok, pol_ok = fw_objects_present()
     P = ["firewall-cmd", "--permanent"]
@@ -846,7 +846,7 @@ def cmd_install_firewall(cfg):
     for s in steps:
         rc, _, err = sh(s)
         if rc:
-            raise HotspotError(f"firewalld : `{' '.join(s)}` a échoué : {err.strip()}")
+            raise HotspotError(f"firewalld : `{' '.join(s)}` failed : {err.strip()}")
     if steps:
         sh(["firewall-cmd", "--reload"])
     print("[OK] Zone 'fmh' (dhcp+dns) et policy 'fmh-out' (fmh -> ANY, masquerade) en place.")
@@ -887,14 +887,14 @@ def cmd_doctor(cfg, live=False):
     r.info(f"Kernel : {os.uname().release}")
     nm = sh(["NetworkManager", "--version"])[1].strip()
     if sh(["systemctl", "is-active", "NetworkManager"])[1].strip() == "active":
-        r.ok(f"NetworkManager {nm} actif")
+        r.ok(f"NetworkManager {nm} active")
     else:
-        r.bad("NetworkManager inactif", "sudo systemctl enable --now NetworkManager")
+        r.bad("NetworkManager inactive", "sudo systemctl enable --now NetworkManager")
     for t, pkg in (("iw", "iw"), ("hostapd", "hostapd"), ("hostapd_cli", "hostapd"), ("dnsmasq", "dnsmasq"), ("ip", "iproute")):
-        (r.ok if shutil.which(t) else r.bad)(f"{t} installé" if shutil.which(t) else f"{t} manquant",
+        (r.ok if shutil.which(t) else r.bad)(f"{t} installed" if shutil.which(t) else f"{t} missing",
                                              "" if shutil.which(t) else f"sudo dnf install {pkg}")
     if os.geteuid() != 0:
-        r.warning("Non root : certaines vérifications (journal noyau, nft, firewall-cmd, live) seront limitées.")
+        r.warning("Non-root: some checks (kernel journal, nft, firewall-cmd, live) will be limited.")
     try:
         sta, phy, link = find_sta(cfg)
     except HotspotError as e:
@@ -904,87 +904,87 @@ def cmd_doctor(cfg, live=False):
     slot = os.path.basename(os.path.realpath(f"/sys/class/net/{sta}/device"))
     model = sh(["lspci", "-s", slot])[1].strip().split(": ", 1)[-1] if shutil.which("lspci") else slot
     r.ok(f"Interface STA : {sta} ({model})")
-    (r.ok if drv == "iwlwifi" else r.info)(f"Pilote : {drv}")
+    (r.ok if drv == "iwlwifi" else r.info)(f"Driver : {drv}")
     kl = sh(["journalctl", "-k", "-b", "--no-pager"])[1]
     fw = [l for l in kl.splitlines() if "iwlwifi" in l and "loaded firmware version" in l]
-    r.ok("Firmware chargé : " + fw[-1].split("loaded firmware version", 1)[1].strip()) if fw else r.info("Firmware : journal noyau illisible")
+    r.ok("Firmware loaded : " + fw[-1].split("loaded firmware version", 1)[1].strip()) if fw else r.info("Firmware : kernel journal unavailable")
     rk = sh(["rfkill", "-n", "-o", "TYPE,SOFT,HARD"])[1]
     blocked = [l for l in rk.splitlines() if l.startswith("wlan") and "blocked" in l.split(None, 1)[1].replace("unblocked", "")]
-    (r.bad if blocked else r.ok)("rfkill : Wi-Fi bloqué" if blocked else "rfkill : Wi-Fi débloqué")
+    (r.bad if blocked else r.ok)("rfkill : Wi-Fi blocked" if blocked else "rfkill : Wi-Fi unblocked")
     managed = sh(["nmcli", "-g", "GENERAL.NM-MANAGED", "device", "show", sta])[1].strip()
-    (r.ok if managed == "yes" else r.warning)(f"NetworkManager gère {sta} : {managed or '?'}")
+    (r.ok if managed == "yes" else r.warning)(f"NetworkManager manages {sta} : {managed or '?'}")
     text = phy_text(phy)
     r.ok(f"PHY : phy{phy}")
     modes = parse_modes(text)
-    (r.ok if "AP" in modes else r.bad)("AP supporté" if "AP" in modes else "AP non supporté par le pilote")
+    (r.ok if "AP" in modes else r.bad)("AP supported" if "AP" in modes else "AP unsupported by the driver")
     combos = parse_combos(text)
     combo = find_sta_ap_combo(combos)
     if combo:
-        r.ok(f"Combinaison STA+AP annoncée (#channels <= {combo['channels']})")
-        r.ok("Canal commun requis : l'AP suivra l'upstream") if combo["channels"] <= 1 else r.ok("STA et AP peuvent avoir des canaux différents")
+        r.ok(f"STA+AP combination advertised (#channels <= {combo['channels']})")
+        r.ok("Shared channel required: AP will follow upstream") if combo["channels"] <= 1 else r.ok("STA and AP can use different channels")
     else:
-        r.bad("STA+AP non supporté par le pilote : aucune combinaison { managed } + { AP }")
+        r.bad("STA+AP unsupported by the driver : aucune combinaison { managed } + { AP }")
     f = link["freq"]
-    r.ok(f"Upstream : '{link['ssid']}' canal {freq_to_chan(f)} ({f} MHz)")
+    r.ok(f"Upstream : '{link['ssid']}' channel {freq_to_chan(f)} ({f} MHz)")
     flags = parse_freq_flags(text).get(f, set())
     if "disabled" in flags:
-        r.bad(f"{f} MHz désactivé par la réglementation")
+        r.bad(f"{f} MHz disabled by regulations")
     elif "radar" in flags:
         e = dfs_error(f, link["ssid"])
         r.bad(e.msg, e.hint)
     elif flags:
-        r.warning(f"{f} MHz est marqué {sorted(flags)} : l'AP peut être refusé sur ce canal")
+        r.warning(f"{f} MHz is marked {sorted(flags)}: AP may be rejected on this channel")
     else:
-        r.ok(f"AP autorisé sur le canal {freq_to_chan(f)}")
+        r.ok(f"AP allowed on channel {freq_to_chan(f)}")
     c = cfg["country"].upper() if cfg["country"] != "auto" else regdom(phy)
-    (r.ok if c else r.warning)(f"Domaine réglementaire : {c}" if c else "Domaine réglementaire inconnu/monde (définir `country`)")
-    r.ok("Règle udev NM_UNMANAGED installée") if UDEV_RULE.exists() else r.warning("Règle udev absente (relancer install.sh)")
+    (r.ok if c else r.warning)(f"Regulatory domain : {c}" if c else "Unknown/world regulatory domain (set `country`)")
+    r.ok("NM_UNMANAGED udev rule installede") if UDEV_RULE.exists() else r.warning("udev rule missing (rerun install.sh)")
     (r.bad if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active" else r.ok)(
-        "hostapd.service système actif (conflit)" if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active"
-        else "hostapd.service système inactif")
+        "System hostapd.service active (conflict)" if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active"
+        else "System hostapd.service inactive")
     others = [l for l in sh(["pgrep", "-a", "dnsmasq"])[1].splitlines() if "fedora-mobile-hotspot" not in l]
-    (r.warning if others else r.ok)(f"dnsmasq tiers en cours : {others[0]}" if others else "Pas de dnsmasq concurrent")
+    (r.warning if others else r.ok)(f"Other dnsmasq running : {others[0]}" if others else "No competing dnsmasq")
     net, gw, _, _ = net_of(cfg)
     overlap = [m.group(1) for m in re.finditer(r"inet (\S+)", sh(["ip", "-4", "-o", "addr", "show"])[1])
                if ipaddress.ip_interface(m.group(1)).ip in net and not m.group(1).startswith(gw)]
-    (r.bad if overlap else r.ok)(f"Sous-réseau {net} chevauche {overlap}" if overlap else f"Sous-réseau hotspot {net} libre")
+    (r.bad if overlap else r.ok)(f"Subnet {net} overlaps {overlap}" if overlap else f"Hotspot subnet {net} available")
     fwd = Path("/proc/sys/net/ipv4/ip_forward").read_text().strip()
-    r.info(f"ip_forward = {fwd} (sera forcé à 1 pendant le hotspot puis restauré)")
+    r.info(f"ip_forward = {fwd} (will be set to 1 while the hotspot runs, then restored)")
     be = fw_backend()
     if be == "firewalld":
         z, p = fw_objects_present()
-        (r.ok if z and p else r.bad)("firewalld : zone+policy 'fmh' présentes" if z and p
-                                      else "firewalld actif mais zone/policy 'fmh' absentes", "" if z and p else "sudo fedora-mobile-hotspot install-firewall")
+        (r.ok if z and p else r.bad)("firewalld : zone+policy 'fmh' present" if z and p
+                                      else "firewalld active but zone/policy 'fmh' missing", "" if z and p else "sudo fedora-mobile-hotspot install-firewall")
     elif be == "nftables":
-        r.ok("nftables utilisable pour le NAT") if sh(["nft", "list", "tables"])[0] == 0 else r.bad("nft inutilisable (root ?)")
+        r.ok("nftables available for NAT") if sh(["nft", "list", "tables"])[0] == 0 else r.bad("nft unavailable (root required?)")
     else:
         r.bad("Aucun backend NAT (ni firewalld ni nft)")
     with tempfile.TemporaryDirectory() as d:
         Path(d, "t.conf").write_text(f"interface=lo\nlisten-address=127.0.0.1\nbind-interfaces\ndhcp-range={net[10]},{net[20]},12h\n")
         rc, _, err = sh(["dnsmasq", "--test", f"--conf-file={d}/t.conf"])
-        (r.ok if rc == 0 else r.bad)("Configuration DHCP/DNS (dnsmasq) valide" if rc == 0 else f"dnsmasq --test : {err.strip()}")
+        (r.ok if rc == 0 else r.bad)("Valid DHCP/DNS (dnsmasq) configuration" if rc == 0 else f"dnsmasq --test : {err.strip()}")
     rf = "/run/systemd/resolve/resolv.conf"
-    (r.ok if Path(rf).exists() or Path("/etc/resolv.conf").exists() else r.bad)("Résolveurs upstream disponibles pour le DNS")
+    (r.ok if Path(rf).exists() or Path("/etc/resolv.conf").exists() else r.bad)("Upstream resolvers available for DNS")
     ping = sh(["ping", "-c", "1", "-W", "3", "-I", sta, "1.1.1.1"])[0] == 0
-    (r.ok if ping else r.bad)(f"Internet via {sta}" if ping else f"Pas d'Internet via {sta}")
-    (r.ok if sh(["getent", "hosts", "fedoraproject.org"])[0] == 0 else r.warning)("Résolution DNS locale")
+    (r.ok if ping else r.bad)(f"Internet via {sta}" if ping else f"No Internet via {sta}")
+    (r.ok if sh(["getent", "hosts", "fedoraproject.org"])[0] == 0 else r.warning)("Local DNS resolution")
     if live:
         if os.geteuid() != 0:
-            r.bad("--live nécessite root")
+            r.bad("--live requires root")
         elif is_active():
-            r.info("Hotspot actif : test --live ignoré")
+            r.info("Hotspot active: skipping --live test")
         else:
             name = "fmhtest0"
             sh(["iw", "phy", f"phy{phy}", "interface", "add", name, "type", "__ap"])
             time.sleep(2.5)
             t = iw_devs().get(name, {}).get("type")
             if t == "AP":
-                r.ok("Création du VIF AP : OK, et il reste en mode AP (NetworkManager/wpa_supplicant ne le reprennent pas)")
+                r.ok("AP VIF created: OK, remains in AP mode (NetworkManager/wpa_supplicant did not reclaim it)")
             elif t:
-                r.bad(f"Le VIF créé en AP est devenu '{t}' : il a été repris par NetworkManager/wpa_supplicant",
-                      "Pour ce test, vérifier une règle udev pour 'fmhtest0' ou utiliser hotspot0 (nom du service).")
+                r.bad(f"AP VIF changed to '{t}': reclaimed by NetworkManager/wpa_supplicant",
+                      "For this test, check the udev rule for 'fmhtest0' or use hotspot0 (service interface).")
             else:
-                r.bad("Création du VIF AP impossible")
+                r.bad("Cannot create AP VIF")
             sh(["iw", "dev", name, "del"])
     return finish(r)
 
@@ -992,56 +992,56 @@ def cmd_doctor(cfg, live=False):
 def finish(r):
     print()
     if r.fail:
-        print(f"[NOT READY] {r.fail} problème(s) bloquant(s), {r.warn} avertissement(s).")
+        print(f"[NOT READY] {r.fail} blocking problem(s), {r.warn} warning(s).")
         return 1
-    print(f"[READY] Mobile hotspot can be started ({r.warn} avertissement(s)).")
+    print(f"[READY] Mobile hotspot can be started ({r.warn} warning(s)).")
     return 0
 
 
-# ----------------------------------------------------------------------------- selftest (hôte uniquement)
+# ----------------------------------------------------------------------------- selftest (host only)
 def cmd_selftest(cfg):
     r = Report()
     st = read_state()
     if st.get("phase") != "running":
-        r.bad("Le hotspot n'est pas en phase 'running'", "sudo fedora-mobile-hotspot start")
+        r.bad("Hotspot is not in the 'running' phase", "sudo fedora-mobile-hotspot start")
         return finish(r)
     sta, ap = st["sta"], cfg["ap_iface"]
     link = sta_link(sta)
-    r.ok(f"TEST 1/7 : {sta} reste connecté à '{link['ssid']}'") if link else r.bad(f"{sta} n'est plus connecté")
+    r.ok(f"TEST 1/7 : {sta} remains connected to '{link['ssid']}'") if link else r.bad(f"{sta} is no longer connected")
     d = iw_devs().get(ap, {})
-    (r.ok if d.get("type") == "AP" else r.bad)(f"VIF {ap} en mode AP" if d.get("type") == "AP" else f"VIF {ap} en mode {d.get('type')}")
+    (r.ok if d.get("type") == "AP" else r.bad)(f"VIF {ap} in mode AP" if d.get("type") == "AP" else f"VIF {ap} in mode {d.get('type')}")
     if link and d.get("freq"):
-        (r.ok if link["freq"] == d["freq"] else r.bad)(f"STA et AP sur la même fréquence ({d['freq']} MHz)" if link["freq"] == d["freq"]
-                                                      else f"Fréquences différentes STA={link['freq']} AP={d['freq']}")
+        (r.ok if link["freq"] == d["freq"] else r.bad)(f"STA and AP on the same frequency ({d['freq']} MHz)" if link["freq"] == d["freq"]
+                                                      else f"Different frequencies STA={link['freq']} AP={d['freq']}")
     hs = sh(["hostapd_cli", "-p", str(RUN / "hostapd"), "-i", ap, "status"])[1]
-    (r.ok if "state=ENABLED" in hs else r.bad)("hostapd : ENABLED" if "state=ENABLED" in hs else "hostapd : pas ENABLED")
+    (r.ok if "state=ENABLED" in hs else r.bad)("hostapd : ENABLED" if "state=ENABLED" in hs else "hostapd: not ENABLED")
     gw = net_of(cfg)[1]
-    (r.ok if f"{gw}/24" in sh(["ip", "-4", "-o", "addr", "show", "dev", ap])[1] else r.bad)(f"{ap} porte {gw}/24")
+    (r.ok if f"{gw}/24" in sh(["ip", "-4", "-o", "addr", "show", "dev", ap])[1] else r.bad)(f"{ap} has {gw}/24")
     (r.ok if Path("/proc/sys/net/ipv4/ip_forward").read_text().strip() == "1" else r.bad)("ip_forward = 1")
     be = fw_backend()
     if be == "firewalld":
         zones = sh(["firewall-cmd", "--get-active-zones"])[1]
-        r.ok("firewalld : zone fmh active avec le hotspot") if re.search(rf"{FW_ZONE}\s*\n\s*interfaces:.*{ap}", zones) else r.bad("firewalld : hotspot0 absent de la zone fmh")
+        r.ok("firewalld : zone fmh active with the hotspot") if re.search(rf"{FW_ZONE}\s*\n\s*interfaces:.*{ap}", zones) else r.bad("firewalld : hotspot0 missing from zone fmh")
     else:
-        r.ok("nftables : table NAT présente") if sh(["nft", "list", "table", "inet", NFT_TABLE])[0] == 0 else r.bad("nftables : table NAT absente")
+        r.ok("nftables : NAT table present") if sh(["nft", "list", "table", "inet", NFT_TABLE])[0] == 0 else r.bad("nftables : NAT table missing")
     udp = sh(["ss", "-H", "-lnu"])[1]
-    (r.ok if f"{gw}:53" in udp else r.bad)("dnsmasq écoute le DNS sur la passerelle")
-    (r.ok if "0.0.0.0:67" in udp or f"{gw}%{ap}:67" in udp or ":67" in udp else r.bad)("dnsmasq écoute le DHCP (UDP 67)")
-    (r.ok if dns_query(gw) else r.bad)(f"TEST 5 (local) : résolution DNS via {gw}")
-    (r.ok if sh(["ping", "-c", "1", "-W", "3", "-I", sta, "1.1.1.1"])[0] == 0 else r.bad)(f"TEST 7 : Internet via {sta} pendant le hotspot")
-    print("\nTests 2, 3, 4, 6 et 9 nécessitent le téléphone (voir procédure).")
+    (r.ok if f"{gw}:53" in udp else r.bad)("dnsmasq listening for DNS on the gateway")
+    (r.ok if "0.0.0.0:67" in udp or f"{gw}%{ap}:67" in udp or ":67" in udp else r.bad)("dnsmasq listening for DHCP (UDP 67)")
+    (r.ok if dns_query(gw) else r.bad)(f"TEST 5 (local) : DNS resolution via {gw}")
+    (r.ok if sh(["ping", "-c", "1", "-W", "3", "-I", sta, "1.1.1.1"])[0] == 0 else r.bad)(f"TEST 7 : Internet via {sta} while hotspot is active")
+    print("\nTests 2, 3, 4, 6 and 9 require a phone (see the user guide).")
     return finish(r)
 
 
 # ----------------------------------------------------------------------------- CLI
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="fedora-mobile-hotspot", description="Hotspot STA+AP sur une seule carte Wi-Fi")
+    ap = argparse.ArgumentParser(prog="fedora-mobile-hotspot", description="STA+AP hotspot on a single Wi-Fi adapter")
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for n in ("start", "stop", "status", "selftest", "run", "cleanup", "install-firewall"):
         sub.add_parser(n)
     d = sub.add_parser("doctor")
-    d.add_argument("--live", action="store_true", help="teste réellement la création d'un VIF AP")
+    d.add_argument("--live", action="store_true", help="actually test AP VIF creation")
     c = sub.add_parser("configure")
     for k in ("ssid", "passphrase", "security", "country"):
         c.add_argument(f"--{k}")
@@ -1058,7 +1058,7 @@ def main(argv=None):
         if a.cmd == "cleanup": need_root(); cleanup(cfg); return 0
         if a.cmd == "install-firewall": return cmd_install_firewall(cfg)
     except HotspotError as e:
-        print(f"[ERREUR] {e.msg}" + (f"\n         -> {e.hint}" if e.hint else ""), file=sys.stderr)
+        print(f"[ERROR] {e.msg}" + (f"\n         -> {e.hint}" if e.hint else ""), file=sys.stderr)
         return 2
     return 0
 

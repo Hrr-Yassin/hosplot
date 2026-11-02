@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.fedoraproject.MobileHotspot1
+Exec=/usr/bin/python3 -B /usr/local/lib/fedora-mobile-hotspot/service.py
+User=root
+SystemdService=fedora-mobile-hotspot-control.service
