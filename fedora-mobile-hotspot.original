@@ -75,7 +75,7 @@ def validate(c):
     if not 8 <= len(p) <= 63 or not all(32 <= ord(ch) < 127 for ch in p):
         raise HotspotError("Invalid WPA key: 8 to 63 printable ASCII characters.")
     if c["security"] not in ("wpa2", "wpa3-transition"):
-        raise HotspotError("security doit valoir 'wpa2' ou 'wpa3-transition'.")
+        raise HotspotError("security must be 'wpa2' or 'wpa3-transition'.")
     try:
         net = ipaddress.ip_network(c["subnet"])
     except ValueError:
@@ -579,7 +579,7 @@ class Hotspot:
             raise HotspotError(f"AP uses {real} MHz instead of {freq} MHz: the driver forced another channel.")
         self.freq = freq
         write_state(phase="running", freq=freq, channel=freq_to_chan(freq), error="", hint="")
-        log("AP actif.")
+        log("AP active.")
 
     def kill_hostapd(self):
         if self.hostapd:
@@ -849,7 +849,7 @@ def cmd_install_firewall(cfg):
             raise HotspotError(f"firewalld : `{' '.join(s)}` failed : {err.strip()}")
     if steps:
         sh(["firewall-cmd", "--reload"])
-    print("[OK] Zone 'fmh' (dhcp+dns) et policy 'fmh-out' (fmh -> ANY, masquerade) en place.")
+    print("[OK] Zone 'fmh' (dhcp+dns) and policy 'fmh-out' (fmh -> ANY, masquerade) are in place.")
     return 0
 
 

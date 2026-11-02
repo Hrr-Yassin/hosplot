@@ -15,6 +15,7 @@ import service
 
 class Policy(dbus.service.Object):
     def __init__(self, bus):
+        self.allowed = False
         self.name = dbus.service.BusName('org.freedesktop.PolicyKit1', bus)
         super().__init__(bus, '/org/freedesktop/PolicyKit1/Authority')
 
@@ -23,18 +24,29 @@ class Policy(dbus.service.Object):
     def CheckAuthorization(self, subject, action, details, flags, cancellation):
         assert subject[0] == 'system-bus-name' and str(subject[1]['name']).startswith(':')
         assert bool(flags) == action.endswith('manage')
-        return (not action.endswith('manage'), False, {})
+        return (self.allowed or not action.endswith('manage'), False, {})
+
+    @dbus.service.method('org.example.TestPolicy', in_signature='b', out_signature='')
+    def AllowManagement(self, allowed):
+        self.allowed = bool(allowed)
 
 
 class FakeController:
+    def __init__(self):
+        self.enabled = False
+        self.ssid = 'Test'
+
     def status(self):
-        return json.dumps({'service': 'inactive', 'ssid': 'Test', 'devices': -1})
+        return json.dumps({'service': 'active' if self.enabled else 'inactive',
+                           'ssid': self.ssid, 'devices': -1})
 
     def set_enabled(self, enabled):
-        raise AssertionError('Denied operation reached backend')
+        self.enabled = enabled
 
     def configure(self, ssid, password):
-        raise AssertionError('Denied operation reached backend')
+        if ssid == 'fail':
+            raise ValueError(password)
+        self.ssid = ssid
 
 
 if len(sys.argv) > 1 and sys.argv[1] == 'server':
@@ -69,6 +81,20 @@ else:
                     assert 'test-password' not in str(error)
                 else:
                     raise AssertionError('Authorization bypass')
+            policy = dbus.Interface(bus.get_object('org.freedesktop.PolicyKit1',
+                '/org/freedesktop/PolicyKit1/Authority'), 'org.example.TestPolicy')
+            policy.AllowManagement(True)
+            proxy.SetEnabled(True, timeout=5)
+            assert json.loads(proxy.GetStatus(timeout=5))['service'] == 'active'
+            proxy.Configure('Saved', 'test-password', timeout=5)
+            assert json.loads(proxy.GetStatus(timeout=5))['ssid'] == 'Saved'
+            try:
+                proxy.Configure('fail', 'test-password', timeout=5)
+            except dbus.DBusException as error:
+                assert 'test-password' not in str(error)
+                assert 'Hotspot controller failed' in str(error)
+            else:
+                raise AssertionError('Backend failure not propagated')
         finally:
             process.terminate()
             process.wait(timeout=5)
@@ -76,4 +102,4 @@ else:
             if not bus.name_has_owner(service.NAME):
                 break
             time.sleep(.02)
-    print('Private D-Bus: status, sender authorization, denial, sanitized errors and restart passed.')
+    print('Private D-Bus: status, sender authorization, denial, authorized changes, sanitized errors and restart passed.')

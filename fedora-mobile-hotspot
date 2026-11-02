@@ -985,7 +985,7 @@ def cmd_install_firewall(cfg):
             raise HotspotError(f"firewalld : `{' '.join(s)}` failed : {err.strip()}")
     if steps:
         sh(["firewall-cmd", "--reload"])
-    print("[OK] Zone 'fmh' (dhcp+dns) et policy 'fmh-out' (fmh -> ANY, masquerade) en place.")
+    print("[OK] Zone 'fmh' (dhcp+dns) and policy 'fmh-out' (fmh -> ANY, masquerade) are in place.")
     return 0
 
 

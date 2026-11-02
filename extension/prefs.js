@@ -37,7 +37,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
             polling = true;
             try {
                 const state = await call('GetStatus', null, cancellable);
-                if (!active)
+                if (!active || busy)
                     return;
                 updating = true;
                 power.active = ['active', 'activating', 'reloading'].includes(state.service);
@@ -63,6 +63,8 @@ export default class HotspotPreferences extends ExtensionPreferences {
             }
         };
         const operate = async (method, parameters) => {
+            if (busy || !active)
+                return;
             busy = true;
             power.sensitive = false;
             save.sensitive = false;
