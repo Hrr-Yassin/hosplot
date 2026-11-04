@@ -1,7 +1,9 @@
 import importlib.machinery
 import importlib.util
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, Mock
+from contextlib import ExitStack
+import json
 
 loader = importlib.machinery.SourceFileLoader('hotspot', 'fedora-mobile-hotspot')
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -16,6 +18,106 @@ PHY = '* 2412.0 MHz [1] (22.0 dBm)\n* 5200.0 MHz [40] (22.0 dBm) (no IR)\n'
 
 
 class HotspotTests(unittest.TestCase):
+    def startup(self, auto='yes', scan=None, run_error=False, restriction='no IR'):
+        state, calls = {}, []
+        scan = scan if scan is not None else '\n'.join([
+            '02\\:11\\:22\\:33\\:44\\:01:Home:2412 MHz:20',
+            '02\\:11\\:22\\:33\\:44\\:02:Home:2437 MHz:80',
+            '02\\:11\\:22\\:33\\:44\\:03:Other:2462 MHz:99',
+            '02\\:11\\:22\\:33\\:44\\:04:Home:2462 MHz:98'])
+        def command(args, **kwargs):
+            calls.append(args)
+            if 'GENERAL.CON-UUID' in args:
+                return 0, TEMP if state.get('fallback') else ORIGINAL, ''
+            if '802-11-wireless.ssid' in args:
+                return 0, 'Home\n', ''
+            if 'BSSID,SSID,FREQ,SIGNAL' in args:
+                return 0, scan, ''
+            if 'connection.uuid' in args:
+                return 0, TEMP, ''
+            if args[:2] == ['ip', '-j']:
+                return 0, '[{"dst":"10.42.0.128/25"}]', ''
+            return 0, '', ''
+        with ExitStack() as stack:
+            for name, kwargs in {
+                'need_root': {}, 'need_tools': {},
+                'find_sta': {'return_value': ('wlan0', 0, {'freq': 5200, 'ssid': 'Home'})},
+                'phy_text': {'return_value': PHY.replace('no IR', restriction) + '* 2437.0 MHz [6] (22.0 dBm)\n* 2462.0 MHz [11] (disabled)\n'},
+                'parse_modes': {'return_value': ['managed', 'AP']},
+                'parse_combos': {'return_value': []},
+                'find_sta_ap_combo': {'return_value': {'channels': 1}},
+                'sta_link': {'return_value': {'freq': 2437, 'ssid': 'Home'}},
+                'regdom': {'return_value': 'MA'},
+                'read_state': {'side_effect': lambda: dict(state)},
+                'write_state': {'side_effect': lambda **kw: state.update(kw)},
+                'sh': {'side_effect': command},
+                'iw_devs': {'return_value': {}}, 'fw_down': {}, 'kill_pid': {},
+            }.items():
+                stack.enter_context(patch.object(h, name, **kwargs))
+            for name in ['create_vif', 'setup_system', 'start_ap', 'start_dns', 'loop', 'kill_hostapd']:
+                stack.enter_context(patch.object(h.Hotspot, name,
+                    side_effect=h.HotspotError('mock failure') if run_error and name == 'setup_system' else None))
+            result = h.cmd_run(dict(h.DEFAULTS, auto_fallback=auto))
+        return result, state, calls
+
+    def test_cmd_run_real_preflight_scans_strongest_allowed_same_ssid_and_restores(self):
+        result, state, calls = self.startup()
+        self.assertEqual(result, 0)
+        modify = next(c for c in calls if 'modify' in c)
+        self.assertEqual(modify[modify.index('802-11-wireless.channel') + 1], '6')
+        self.assertIn('02:11:22:33:44:02', modify)
+        self.assertEqual(state['subnet'], '10.42.1.0/24')
+        self.assertEqual(state['fallback'], {})
+        self.assertIn(['nmcli', 'connection', 'up', 'uuid', ORIGINAL], calls)
+        self.assertIn(['nmcli', 'connection', 'delete', 'uuid', TEMP], calls)
+
+    def test_preflight_disabled_radar_and_noir_all_fallback(self):
+        for restriction in ['disabled', 'radar detection', 'no IR']:
+            with self.subTest(restriction=restriction):
+                result, state, calls = self.startup(restriction=restriction)
+                self.assertEqual(result, 0)
+                self.assertTrue(any('clone' in call for call in calls))
+
+    def test_stop_calls_cleanup_and_profile_restoration(self):
+        state = {'fallback': {'sta': 'wlan0', 'original': ORIGINAL, 'temporary': TEMP}}
+        with patch.object(h, 'need_root'), patch.object(h, 'read_state', return_value=state), \
+             patch.object(h, 'active_uuid', return_value=TEMP), \
+             patch.object(h, 'sh', return_value=(0, '', '')) as command, \
+             patch.object(h, 'write_state'), patch.object(h, 'iw_devs', return_value={}), \
+             patch.object(h, 'fw_down'), patch.object(h, 'kill_pid'):
+            self.assertEqual(h.cmd_stop(dict(h.DEFAULTS)), 0)
+        command.assert_any_call(['nmcli', 'connection', 'up', 'uuid', ORIGINAL], timeout=30)
+        command.assert_any_call(['nmcli', 'connection', 'delete', 'uuid', TEMP], timeout=15)
+
+    def test_cmd_run_disabled_fallback_and_missing_same_ssid_fail(self):
+        for options in [dict(auto='no'), dict(scan='02\\:11\\:22\\:33\\:44\\:02:Other:2437:99')]:
+            result, state, calls = self.startup(**options)
+            self.assertEqual(result, 2)
+            self.assertFalse(any('clone' in call for call in calls))
+
+    def test_cmd_run_failure_also_restores_profile(self):
+        result, state, calls = self.startup(run_error=True)
+        self.assertEqual(result, 2)
+        self.assertEqual(state['fallback'], {})
+        self.assertIn(['nmcli', 'connection', 'up', 'uuid', ORIGINAL], calls)
+
+    def test_subnet_search_all_routes_and_exhaustion(self):
+        for routes, expected in [
+            ([{'dst': '10.42.0.0/16'}], '192.168.0.0/24'),
+            ([{'dst': '10.42.0.0/23'}, {'dst': '10.42.2.1/32'}], '10.42.3.0/24'),
+            ([], h.DEFAULTS['subnet']),
+        ]:
+            with patch.object(h, 'sh', return_value=(0, json.dumps(routes), '')):
+                self.assertEqual(h.choose_subnet(dict(h.DEFAULTS)), expected)
+        with patch.object(h, 'sh', return_value=(0, '[{"dst":"10.0.0.0/8"},{"dst":"192.168.0.0/16"}]', '')):
+            with self.assertRaises(h.HotspotError):
+                h.choose_subnet(dict(h.DEFAULTS))
+
+    def test_6ghz_error_is_generic(self):
+        with self.assertRaises(h.HotspotError) as caught:
+            h.hostapd_conf(dict(h.DEFAULTS), 5955, 'MA', '/run/test')
+        self.assertNotIn('AX200', str(caught.exception))
+
     def test_real_frequency_format(self):
         self.assertEqual(h.parse_freq_flags(PHY), {2412: set(), 5200: {'no-ir'}})
 
@@ -50,10 +152,10 @@ class HotspotTests(unittest.TestCase):
                 return 0, ORIGINAL, ''
             if '802-11-wireless.ssid' in cmd:
                 return 0, 'Profile: café\\name\n', ''
-            if 'BSSID,FREQ,SIGNAL' in cmd:
-                return 0, BSSID + ':2412 MHz:52\n', ''
-            if 'SSID' in cmd:
-                return 0, ('Other' if other_ssid else 'Profile: café\\name') + '\n', ''
+            if 'BSSID,SSID,FREQ,SIGNAL' in cmd:
+                escape = lambda value: value.replace('\\', '\\\\').replace(':', '\\:')
+                name = 'Other' if other_ssid else 'Profile: café\\name'
+                return 0, ':'.join([escape(BSSID), escape(name), '2412 MHz', '52']) + '\n', '' 
             if 'connection.uuid' in cmd:
                 return 0, TEMP, ''
             if 'up' in cmd and activation_fails:
@@ -129,10 +231,10 @@ class HotspotTests(unittest.TestCase):
         with patch.object(h, 'sh', return_value=(0, '[{"dst":"10.42.0.128/25"}]', '')):
             self.assertEqual(h.choose_subnet(dict(h.DEFAULTS)), '10.42.1.0/24')
 
-    def test_subnet_ignores_default_and_own_ap(self):
+    def test_subnet_ignores_default_but_includes_ap_routes(self):
         routes = '[{"dst":"default"},{"dst":"10.42.0.0/24","dev":"hotspot0"}]'
         with patch.object(h, 'sh', return_value=(0, routes, '')):
-            self.assertEqual(h.choose_subnet(dict(h.DEFAULTS)), '10.42.0.0/24')
+            self.assertEqual(h.choose_subnet(dict(h.DEFAULTS)), '10.42.1.0/24')
 
     def test_subnet_route_query_failure_is_explicit(self):
         with patch.object(h, 'sh', return_value=(1, '', 'denied')):
@@ -159,7 +261,7 @@ class HotspotTests(unittest.TestCase):
                 'link': {'freq': 2412}}
         with patch.object(h, 'regdom', return_value='MA'), \
              patch.object(h, 'write_state', side_effect=lambda **kw: events.append(kw.get('phase'))), \
-             patch.object(h, 'compatible_upstream', return_value={'freq': 2412}):
+             patch.object(h, 'phy_text', return_value=PHY):
             hs = h.Hotspot(dict(h.DEFAULTS), plan)
             for method in ['create_vif', 'setup_system', 'start_ap', 'loop']:
                 setattr(hs, method, lambda *a: None)
@@ -174,7 +276,7 @@ class HotspotTests(unittest.TestCase):
                 'notes': [], 'link': {'freq': 2412}}
         with patch.object(h, 'regdom', return_value='MA'), \
              patch.object(h, 'write_state', side_effect=lambda **kw: events.append(kw.get('phase'))), \
-             patch.object(h, 'compatible_upstream', return_value={'freq': 2412}):
+             patch.object(h, 'phy_text', return_value=PHY):
             hs = h.Hotspot(dict(h.DEFAULTS), plan)
             for method in ['create_vif', 'setup_system', 'start_ap', 'loop']:
                 setattr(hs, method, lambda *a: None)

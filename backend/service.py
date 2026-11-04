@@ -10,6 +10,7 @@ from devices import Devices
 import json
 import logging
 import threading
+import traceback
 
 NAME = 'org.fedoraproject.MobileHotspot1'
 PATH = '/org/fedoraproject/MobileHotspot1'
@@ -18,7 +19,9 @@ PATH = '/org/fedoraproject/MobileHotspot1'
 class Service(dbus.service.Object):
     def __init__(self, bus):
         self.controller = Controller()
-        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.pool = ThreadPoolExecutor(max_workers=1)
+        self.read_pool = ThreadPoolExecutor(max_workers=2)
+        self.read_pending = 0
         self.pending = 0
         self.devices = Devices(self.controller)
         self.monitor = threading.Thread(target=self.monitor_devices, daemon=True)
@@ -33,34 +36,40 @@ class Service(dbus.service.Object):
         while True:
             try:
                 self.devices.tick()
-            except Exception:
-                logging.exception('Device monitor failed')
+            except Exception as exc:
+                logging.error('Device monitor failed (%s): %s', type(exc).__name__,
+                              [(frame.filename, frame.lineno, frame.name)
+                               for frame in traceback.extract_tb(exc.__traceback__)])
             threading.Event().wait(2)
 
     def dispatch(self, sender, action, work, reply, error):
-        if self.pending >= 8:
+        counter = 'read_pending' if action == 'read' else 'pending'
+        if getattr(self, counter) >= 8:
             error(dbus.exceptions.DBusException('Hotspot controller is busy.', name=NAME + '.Busy'))
             return
-        self.pending += 1
+        setattr(self, counter, getattr(self, counter) + 1)
         def fail(message):
-            self.pending -= 1
+            setattr(self, counter, getattr(self, counter) - 1)
             error(dbus.exceptions.DBusException(message, name=NAME + '.Failed'))
         def authorized(result):
             if not result[0]:
                 fail('Authorization denied or cancelled.')
                 return
-            future = self.pool.submit(work)
+            future = (self.read_pool if action == 'read' else self.pool).submit(work)
             def finished(future):
                 def deliver():
                     try:
                         value = future.result()
                     except ControlError as exc:
                         fail(str(exc))
-                    except Exception:
+                    except Exception as exc:
+                        logging.error('Controller operation failed (%s): %s', type(exc).__name__,
+                                      [(frame.filename, frame.lineno, frame.name)
+                               for frame in traceback.extract_tb(exc.__traceback__)])
                         # Never expose subprocess output, exception values or credentials.
                         fail('Hotspot controller failed. Check installation and service logs.')
                     else:
-                        self.pending -= 1
+                        setattr(self, counter, getattr(self, counter) - 1)
                         reply(value) if value is not None else reply()
                     return GLib.SOURCE_REMOVE
                 GLib.idle_add(deliver)
@@ -77,6 +86,11 @@ class Service(dbus.service.Object):
     def GetStatus(self, sender, reply, error):
         self.dispatch(sender, 'read', self.controller.status, reply, error)
 
+    @dbus.service.method(NAME, in_signature='', out_signature='s',
+                         sender_keyword='sender', async_callbacks=('reply', 'error'))
+    def GetConnectionQR(self, sender, reply, error):
+        self.dispatch(sender, 'read', self.controller.connection_qr, reply, error)
+
     @dbus.service.method(NAME, in_signature='b', out_signature='',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
     def SetEnabled(self, enabled, sender, reply, error):
@@ -92,27 +106,44 @@ class Service(dbus.service.Object):
     def GetDevices(self, sender, reply, error):
         self.dispatch(sender, 'read', lambda: json.dumps(self.devices.snapshot()), reply, error)
 
+    def device_work(self, operation, mac, policy=None):
+        from devices import mac_address
+        try:
+            mac = mac_address(str(mac))
+        except ValueError:
+            raise ControlError('Invalid MAC address.') from None
+        try:
+            if operation == 'set_policy':
+                if len(policy) > 1024:
+                    raise ValueError()
+                self.devices.set_policy(mac, json.loads(str(policy)))
+            else:
+                getattr(self.devices, operation)(mac)
+        except ValueError as exc:
+            # Match known internal conditions, never return arbitrary exception text.
+            message = str(exc)
+            if message == 'The hotspot is not active.':
+                raise ControlError('The hotspot is not active.') from None
+            if message.startswith('Device history is full (512 MAC addresses).'):
+                raise ControlError('Device history is full. Ask an administrator to archive it.') from None
+            raise ControlError('Invalid device policy or device request.') from None
+        except RuntimeError:
+            raise ControlError('Device operation failed. Check networking dependencies.') from None
+
     @dbus.service.method(NAME, in_signature='ss', out_signature='',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
     def SetDevicePolicy(self, mac, policy, sender, reply, error):
-        def work():
-            try:
-                if len(policy) > 1024:
-                    raise ValueError('Device policy is too large.')
-                self.devices.set_policy(str(mac), json.loads(str(policy)))
-            except ValueError:
-                raise ControlError('Invalid MAC address or device policy.') from None
-        self.dispatch(sender, 'manage', work, reply, error)
+        self.dispatch(sender, 'manage', lambda: self.device_work('set_policy', mac, policy), reply, error)
 
     @dbus.service.method(NAME, in_signature='s', out_signature='',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
     def DisconnectDevice(self, mac, sender, reply, error):
-        self.dispatch(sender, 'manage', lambda: self.devices.disconnect(str(mac)), reply, error)
+        self.dispatch(sender, 'manage', lambda: self.device_work('disconnect', mac), reply, error)
 
     @dbus.service.method(NAME, in_signature='s', out_signature='',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
     def ResetDeviceUsage(self, mac, sender, reply, error):
-        self.dispatch(sender, 'manage', lambda: self.devices.reset_usage(str(mac)), reply, error)
+        self.dispatch(sender, 'manage', lambda: self.device_work('reset_usage', mac), reply, error)
 
 
 if __name__ == '__main__':

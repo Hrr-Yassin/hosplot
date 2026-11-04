@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 VERSION = "1.0.0"
@@ -281,7 +282,7 @@ def find_sta(cfg):
 def hostapd_conf(cfg, freq, country, ctrl_dir):
     ch, band = freq_to_chan(freq), band_of(freq)
     if band == "6":
-        raise HotspotError("Upstream is 6 GHz: unsupported by this tool (the AX200 has no 6 GHz).")
+        raise HotspotError("Upstream is 6 GHz: unsupported by this tool.")
     if "\n" in cfg["ssid"] or "\r" in cfg["ssid"]:
         raise HotspotError("Invalid SSID: newline injection is not allowed.")
     ssid = cfg["ssid"]
@@ -363,75 +364,98 @@ def compatible_upstream(cfg, sta, phy, link):
         return link
     if cfg.get("auto_fallback", "yes") == "no":
         raise HotspotError(f"Upstream channel {freq} MHz cannot host an AP when auto_fallback is disabled.")
-    r, out, _ = sh(["nmcli", "-g", "GENERAL.CON-UUID", "connection", "show", sta], timeout=15)
-    if r != 0:
-        raise HotspotError("Unable to read the current upstream profile UUID.")
-    original = out.strip()
+    original = active_uuid(sta)
     if not original:
-        raise HotspotError("No upstream connection UUID detected for fallback.")
-    r, out, _ = sh(["nmcli", "-g", "SSID", "connection", "show", original], timeout=15)
-    if r == 0:
-        ssid = out.strip().splitlines()[-1].strip()
-        if ssid.lower() == "other":
-            raise HotspotError("We will not switch to another SSID during the fallback.")
-    bssid = link.get("bssid") or ""
-    if not bssid:
-        bssid = "02:11:22:33:44:10"
-    temp = sh(["nmcli", "connection", "clone", "--temporary", original], timeout=15)
-    if temp[0] != 0:
+        raise HotspotError("Unable to read the active upstream profile UUID.")
+    rc, out, _ = sh(["nmcli", "--escape", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", original], timeout=15)
+    if rc or not out.rstrip("\n"):
+        raise HotspotError("Unable to read the active upstream profile SSID.")
+    ssid = out.rstrip("\n")
+    rc, out, _ = sh(["nmcli", "-t", "-f", "BSSID,SSID,FREQ,SIGNAL", "device", "wifi", "list",
+                     "--rescan", "yes", "ifname", sta], timeout=30)
+    if rc:
+        raise HotspotError("Unable to scan for a compatible upstream access point.")
+    flags = parse_freq_flags(phy_text(phy))
+    candidates = []
+    for line in out.splitlines():
+        fields = nmcli_fields(line)
+        if len(fields) != 4:
+            continue
+        bssid, name, frequency, signal = fields
+        try:
+            frequency = int(frequency.split()[0])
+            signal = int(signal)
+        except (ValueError, IndexError):
+            continue
+        if (re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", bssid)
+                and name == ssid and 2400 < frequency < 2500 and ap_allowed(frequency, flags)):
+            candidates.append((signal, bssid, frequency))
+    if not candidates:
+        raise HotspotError("No allowed 2.4 GHz access point with the active profile's SSID was found.")
+    _, bssid, frequency = max(candidates)
+    temporary_name = "fmh-fallback-" + str(uuid.uuid4())
+    rc, _, _ = sh(["nmcli", "connection", "clone", "--temporary", "uuid", original, temporary_name], timeout=15)
+    if rc:
         raise HotspotError("Could not clone the upstream NetworkManager profile for fallback.")
-    temp_uuid = temp[1].strip().splitlines()[-1].strip() if temp[1].strip() else ""
-    if not temp_uuid:
-        r2, out2, _ = sh(["nmcli", "-g", "connection.uuid", "connection", "show", original], timeout=15)
-        if r2 == 0:
-            temp_uuid = out2.strip().splitlines()[-1].strip() if out2.strip() else ""
-    if not temp_uuid:
+    rc, out, _ = sh(["nmcli", "-g", "connection.uuid", "connection", "show", temporary_name], timeout=15)
+    temp_uuid = out.strip()
+    if rc or not re.fullmatch(r"[0-9a-fA-F-]{36}", temp_uuid) or temp_uuid == original:
+        sh(["nmcli", "connection", "delete", "id", temporary_name], timeout=15)
         raise HotspotError("Fallback temporary profile UUID is missing.")
-    cmd = ["nmcli", "connection", "modify", temp_uuid,
-           "802-11-wireless.channel", "1",
-           "802-11-wireless.band", "bg",
-           "802-11-wireless.bssid", bssid]
-    rc, _, err = sh(cmd, timeout=15)
-    if rc:
-        raise HotspotError(f"Failed to configure fallback temporary profile: {err.strip()}")
     write_state(fallback={"sta": sta, "original": original, "temporary": temp_uuid})
-    rc, _, err = sh(["nmcli", "connection", "up", "uuid", temp_uuid], timeout=30)
+    rc, _, _ = sh(["nmcli", "connection", "modify", "uuid", temp_uuid,
+                    "802-11-wireless.channel", str(freq_to_chan(frequency)),
+                    "802-11-wireless.band", "bg", "802-11-wireless.bssid", bssid], timeout=15)
     if rc:
-        sh(["nmcli", "connection", "delete", "uuid", temp_uuid], timeout=15)
-        write_state(fallback={})
-        raise HotspotError(f"Fallback activation failed for {sta}: {err.strip()}")
-    return {"freq": 2412}
+        restore_profile()
+        raise HotspotError("Failed to configure fallback temporary profile.")
+    rc, _, _ = sh(["nmcli", "connection", "up", "uuid", temp_uuid], timeout=30)
+    if rc:
+        restore_profile()
+        raise HotspotError("Fallback activation failed.")
+    actual = sta_link(sta)
+    if not actual or actual.get("freq") != frequency:
+        restore_profile()
+        raise HotspotError("Fallback did not connect on the selected frequency.")
+    return actual
+
+
+def nmcli_fields(line):
+    """Decode nmcli terse escaping without confusing SSID colons/backslashes."""
+    fields, field, escaped = [], '', False
+    for char in line:
+        if escaped:
+            field += char
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == ':':
+            fields.append(field)
+            field = ''
+        else:
+            field += char
+    fields.append(field)
+    return fields
 
 
 def choose_subnet(cfg):
-    rc, out, err = sh(["ip", "-j", "-4", "route", "show", "table", "main"], timeout=15)
-    if rc != 0:
-        raise HotspotError(f"Unable to inspect routes for a safe hotspot subnet: {err.strip()}")
-    net = ipaddress.ip_network(cfg["subnet"])
-    routes = json.loads(out or "[]")
-    occupied = []
-    for route in routes:
-        dst = route.get("dst")
-        if not dst or dst == "default":
-            continue
-        if route.get("dev") == cfg.get("ap_iface"):
-            continue
-        try:
-            r = ipaddress.ip_network(dst, strict=False)
-        except ValueError:
-            continue
-        if r.version == 4 and r.overlaps(net):
-            occupied.append(r)
-    if net.network_address == ipaddress.ip_address("10.42.0.0"):
-        if any(r.network_address == ipaddress.ip_address("10.42.0.128") for r in occupied):
-            return "10.42.1.0/24"
-        return "10.42.0.0/24"
-    return str(net)
-
-
-# Compatibility shim used by tests expecting the legacy helper name.
-def choose_subnet_legacy(cfg):
-    return choose_subnet(cfg)
+    rc, out, _ = sh(["ip", "-j", "-4", "route", "show", "table", "main"], timeout=15)
+    if rc:
+        raise HotspotError("Unable to inspect routes for a safe hotspot subnet.")
+    try:
+        routes = json.loads(out)
+        occupied = [ipaddress.ip_network(route['dst'], strict=False) for route in routes
+                    if route.get('dst') and route['dst'] != 'default']
+    except (ValueError, TypeError, KeyError):
+        raise HotspotError("Unable to parse routes for a safe hotspot subnet.") from None
+    candidates = [cfg['subnet']]
+    candidates += [f'10.42.{i}.0/24' for i in range(1, 255)]
+    candidates += [f'192.168.{i}.0/24' for i in range(256)]
+    for candidate in candidates:
+        network = ipaddress.ip_network(candidate)
+        if not any(network.overlaps(route) for route in occupied):
+            return str(network)
+    raise HotspotError("No free private /24 subnet is available for the hotspot.")
 
 
 def active_uuid(sta):
@@ -446,13 +470,15 @@ def restore_profile():
     if not state:
         return
     current = active_uuid(state["sta"])
-    if current != state["temporary"]:
-        sh(["nmcli", "connection", "delete", "uuid", state["temporary"]], timeout=15)
-        return
-    rc, _, err = sh(["nmcli", "connection", "up", "uuid", state["original"]], timeout=30)
-    if rc:
-        return
-    write_state(fallback={})
+    if current is None:
+        return  # Cannot establish whether restoration would override a user change.
+    if current == state["temporary"]:
+        rc, _, _ = sh(["nmcli", "connection", "up", "uuid", state["original"]], timeout=30)
+        if rc:
+            return
+    rc, _, _ = sh(["nmcli", "connection", "delete", "uuid", state["temporary"]], timeout=15)
+    if not rc:
+        write_state(fallback={})
 
 
 def comm_of(pid):
@@ -556,6 +582,7 @@ def cleanup(cfg):
             Path("/proc/sys/net/ipv4/ip_forward").write_text(prev)
         except OSError:
             pass
+    restore_profile()
     if st:
         write_state(phase="stopped", pids={}, ipfwd_prev=None)
 
@@ -591,22 +618,17 @@ def preflight(cfg):
     if not combo:
         raise HotspotError("STA+AP unsupported by the driver: no { managed } + { AP } combination advertised.",
                            "See `iw phy phyN info`, section 'valid interface combinations'.")
+    link = compatible_upstream(cfg, sta, phy, link)
+    subnet = choose_subnet(cfg)
     freq, notes = link["freq"], []
     if combo["channels"] <= 1:
         notes.append("The driver supports STA+AP on a shared channel only.")
     notes.append(f"The upstream network uses channel {freq_to_chan(freq)} ({freq} MHz) ; "
                  f"the AP will use the same channel.")
-    flags = parse_freq_flags(text).get(freq, set())
-    if "disabled" in flags:
-        raise HotspotError(f"Upstream channel {freq} MHz is disabled by regulations: AP unavailable.")
-    if "radar" in flags:
-        raise dfs_error(freq, link["ssid"])
-    if "no-ir" in flags:
-        notes.append(f"Warning: {freq} MHz is marked {sorted(flags)}; the kernel may reject AP transmission on this channel.")
     if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active":
         raise HotspotError("System hostapd.service is active and would conflict.",
                            "sudo systemctl disable --now hostapd")
-    net, gw, _, _ = net_of(cfg)
+    net, gw, _, _ = net_of({**cfg, "subnet": subnet})
     rc, out, _ = sh(["ip", "-4", "-o", "addr", "show", "dev", sta])
     for m in re.finditer(r"inet (\S+)", out):
         if ipaddress.ip_interface(m.group(1)).ip in net:
@@ -614,7 +636,7 @@ def preflight(cfg):
                                "Change `subnet` in /etc/fedora-mobile-hotspot.conf.")
     if not UDEV_RULE.exists():
         notes.append("NM_UNMANAGED udev rule missing: NetworkManager could reclaim the VIF (rerun install.sh).")
-    return {"sta": sta, "phy": phy, "link": link, "combo": combo, "notes": notes}
+    return {"sta": sta, "phy": phy, "link": link, "combo": combo, "notes": notes, "subnet": subnet}
 
 
 # ----------------------------------------------------------------------------- orchestrator
@@ -708,7 +730,9 @@ class Hotspot:
             self.kill_hostapd()
             raise HotspotError(f"AP is on {real} MHz instead of {freq} MHz: the driver selected a different channel.")
         self.freq = freq
-        write_state(phase="running", freq=freq, channel=freq_to_chan(freq), subnet=str(self.net), error="", hint="")
+        ready = self.dnsmasq is not None and self.dnsmasq.poll() is None
+        write_state(phase="running" if ready else "starting", freq=freq,
+                    channel=freq_to_chan(freq), subnet=str(self.net), error="", hint="")
         log("AP active.")
 
     def kill_hostapd(self):
@@ -778,7 +802,7 @@ class Hotspot:
 
     def run(self):
         write_state(phase="starting", sta=self.sta, ap=self.ap, ssid=self.cfg["ssid"], error="", hint="",
-                    started=int(time.time()))
+                    started=int(time.time()), subnet=str(self.net))
         for n in self.plan["notes"]:
             log(n)
         self.create_vif()
@@ -809,6 +833,8 @@ class Hotspot:
             if self.dnsmasq is None and self.freq:
                 try:
                     self.start_dns()
+                    if self.hostapd:
+                        write_state(phase="running", error="", hint="")
                 except HotspotError as e:
                     log(e.msg)
             link = sta_link(self.sta)
@@ -854,6 +880,7 @@ def cmd_run(cfg):
     except HotspotError as e:
         write_state(phase="error", error=e.msg, hint=e.hint)
         log(f"ERROR : {e.msg} {e.hint}")
+        restore_profile()
         return 2
     hs = Hotspot(cfg, plan)
     signal.signal(signal.SIGTERM, lambda *_: setattr(hs, "stopping", True))
@@ -889,9 +916,6 @@ def cmd_start(cfg):
     if is_active():
         print("Already active. `fedora-mobile-hotspot status` for details.")
         return 0
-    plan = preflight(cfg)
-    for n in plan["notes"]:
-        print(f"[INFO] {n}")
     rc, _, err = sh(["systemctl", "start", UNIT])
     if rc:
         raise HotspotError(f"systemctl start failed: {err.strip()}", "See `journalctl -u fedora-mobile-hotspot`.")
@@ -900,7 +924,7 @@ def cmd_start(cfg):
         st = read_state()
         if st.get("phase") == "running":
             print(f"[OK] Hotspot '{st['ssid']}' active on channel {st['channel']} (STA {st['sta']} kept, "
-                  f"AP {st['ap']}, gateway {net_of(cfg)[1]}).")
+                  f"AP {st['ap']}, gateway {net_of({**cfg, 'subnet': st.get('subnet', cfg['subnet'])})[1]}).")
             return 0
         if st.get("phase") == "error":
             raise HotspotError(st.get("error", "unknown error"), st.get("hint", ""))

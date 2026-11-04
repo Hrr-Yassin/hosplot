@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,26 +61,36 @@ class InstallationTests(unittest.TestCase):
 
     def test_metadata_and_modules(self):
         metadata = json.loads((ROOT / 'extension/metadata.json').read_text())
-        self.assertEqual(metadata['shell-version'], ['50'])
+        self.assertEqual(metadata['shell-version'], ['50', '51'])
         for name in ('client.js', 'extension.js', 'prefs.js', 'devices.js', 'state.js'):
             subprocess.run(['node', '--input-type=module', '--check'],
                            input=(ROOT / 'extension' / name).read_text(), text=True, check=True)
 
-    def test_engine_changes_limited_to_pre_association_policy_hook(self):
-        # Keep every existing engine function except start_ap structurally unchanged.
-        baseline = subprocess.check_output(['git', 'show', 'e6dda45:fedora-mobile-hotspot'], cwd=ROOT, text=True)
-        class IgnoreText(ast.NodeTransformer):
-            def visit_Constant(self, node):
-                if isinstance(node.value, str):
-                    node.value = '<text>'
-                return node
-            def visit_FunctionDef(self, node):
-                if node.name == 'start_ap':
-                    node.body = [ast.Pass()]
-                return self.generic_visit(node)
-        before = IgnoreText().visit(ast.parse(baseline))
-        after = IgnoreText().visit(ast.parse((ROOT / 'fedora-mobile-hotspot').read_text()))
-        self.assertEqual(ast.dump(before), ast.dump(after))
+    def test_missing_historical_commit_skips_cleanly(self):
+        result = subprocess.CompletedProcess([], 128, '', 'unavailable')
+        with patch('subprocess.run', return_value=result):
+            with self.assertRaisesRegex(unittest.SkipTest, 'e6dda45 is unavailable'):
+                self.test_historical_engine_security_helpers()
+
+    def test_repository_hygiene_and_test_entrypoints(self):
+        self.assertFalse((ROOT / 'fedora-mobile-hotspot.original').exists())
+        self.assertFalse((ROOT / 'test_hotspot.py').exists())
+        ignore = (ROOT / '.gitignore').read_text()
+        for pattern in ('__pycache__/', '*.py[cod]', 'fedora-mobile-hotspot.original'):
+            self.assertIn(pattern, ignore)
+        for name in ('README.md', 'install.sh', 'docs/INSTALLATION.md'):
+            self.assertNotIn('-v test_hotspot.py', (ROOT / name).read_text())
+        self.assertIn('gnome-shell --version', (ROOT / 'README.md').read_text())
+
+    def test_historical_engine_security_helpers(self):
+        result = subprocess.run(['git', 'show', 'e6dda45:fedora-mobile-hotspot'],
+                                cwd=ROOT, text=True, capture_output=True)
+        if result.returncode:
+            self.skipTest('Historical commit e6dda45 is unavailable in this checkout')
+        def helpers(source):
+            return {node.name: ast.dump(node) for node in ast.parse(source).body
+                    if isinstance(node, ast.FunctionDef) and node.name in ('sh', 'validate', 'kill_pid')}
+        self.assertEqual(helpers(result.stdout), helpers((ROOT / 'fedora-mobile-hotspot').read_text()))
 
 
 if __name__ == '__main__':

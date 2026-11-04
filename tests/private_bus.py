@@ -48,10 +48,19 @@ class FakeController:
                            'phase': self.override or ('running' if self.enabled else 'inactive'),
                            'ssid': self.ssid, 'devices': 1, 'error': ''})
 
+    def connection_qr(self):
+        from control import Controller
+        from unittest.mock import Mock
+        return Controller(engine=Mock(load_config=lambda: dict(ssid=self.ssid, passphrase='test-password'))).connection_qr()
+
     def set_enabled(self, enabled):
         self.enabled = enabled
 
     def configure(self, ssid, password):
+        if ssid == 'Slow close test':
+            time.sleep(.5)
+        if ssid == 'subprocess':
+            raise subprocess.CalledProcessError(1, ['fake', password], output='SECRET-OUTPUT', stderr='SECRET-STDERR')
         if ssid == 'fail':
             raise ValueError(password)
         self.ssid = ssid
@@ -64,19 +73,21 @@ if len(sys.argv) > 1 and sys.argv[1] == 'server':
     service.Controller = FakeController
     class FakeDevices:
         def __init__(self, controller):
-            pass
+            self.policy = dict(blocked=False, upload_kbps=0, download_kbps=0, quota_bytes=0, quota_action='block')
+            self.connected = True
+            self.upload = 1000
         def snapshot(self):
             return {'devices': [dict(mac='02:11:22:33:44:55', name='Test phone', ipv4='10.42.0.20',
-                connected=True, randomized=True, duration_seconds=12, upload_bps=100, download_bps=200,
-                upload_bytes=1000, download_bytes=2000, quota_reached=False,
-                policy=dict(blocked=False, upload_kbps=0, download_kbps=0, quota_bytes=0, quota_action='block'))],
+                connected=self.connected, randomized=True, duration_seconds=12, upload_bps=100, download_bps=200,
+                upload_bytes=self.upload, download_bytes=2000, quota_reached=False,
+                policy=self.policy)],
                 'available': True, 'error': ''}
         def set_policy(self, mac, policy):
-            pass
+            self.policy = policy
         def reset_usage(self, mac):
-            pass
+            self.upload = 0
         def disconnect(self, mac):
-            pass
+            self.connected = False
     service.Devices = FakeDevices
     service.Service.monitor_devices = lambda self: None
     controller = service.Service(bus)
@@ -120,13 +131,16 @@ else:
             assert json.loads(proxy.GetStatus(timeout=5))['service'] == 'active'
             proxy.Configure('Saved', 'test-password', timeout=5)
             assert json.loads(proxy.GetStatus(timeout=5))['ssid'] == 'Saved'
-            try:
-                proxy.Configure('fail', 'test-password', timeout=5)
-            except dbus.DBusException as error:
-                assert 'test-password' not in str(error)
-                assert 'Hotspot controller failed' in str(error)
-            else:
-                raise AssertionError('Backend failure not propagated')
+            for failing in ('fail', 'subprocess'):
+                try:
+                    proxy.Configure(failing, 'test-password', timeout=5)
+                except dbus.DBusException as error:
+                    assert error.get_dbus_name() == service.NAME + '.Failed'
+                    for secret in ('test-password', 'SECRET-OUTPUT', 'SECRET-STDERR', 'CalledProcessError'):
+                        assert secret not in str(error)
+                    assert 'Hotspot controller failed' in str(error)
+                else:
+                    raise AssertionError('Backend failure not propagated')
         finally:
             process.terminate()
             process.wait(timeout=5)

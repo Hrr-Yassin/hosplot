@@ -4,10 +4,12 @@ Open GNOME's top-right Quick Settings panel. **Mobile Hotspot** appears in the
 same grid as Wi-Fi and Bluetooth. Click the tile to turn sharing on or off;
 active local sessions can switch power directly without an administrator prompt.
 The checked tile uses the GNOME accent, shows a hotspot icon and lights the panel
-indicator green only when systemd is active and the AP reports running. Starting
+indicator green only when systemd is active and the AP reports running. The
+panel indicator remains visible with an offline icon while sharing is off. Starting
 and stopping disable the control. Open its arrow menu for the actual phase.
 
-The menu shows the phase and connected-device count. Counts represent associated
+The menu shows the phase and connected-device count. Click the device count to
+open the connected-device dashboard, or choose Hotspot Settings. Counts represent associated
 Wi-Fi stations, not remembered DHCP leases. Unknown means the AP is not running
 or its control socket could not be queried. Updates arrive about every two seconds.
 
@@ -135,3 +137,8 @@ Inspect logs locally and redact identifying information before sharing them.
 
 These hardware and real-Polkit checks require interaction and planned connectivity
 changes. Automated tests do not substitute for them.
+
+The power switch remains on while the service is active but waiting for upstream,
+degraded, or in error; select it to stop the service. The subtitle says “Needs
+attention”; the panel icon is green only while active/running. Device policy fields
+preserve unsaved edits across polls and refresh after successful Apply or Reset.

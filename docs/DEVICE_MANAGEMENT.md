@@ -117,3 +117,8 @@ Implementation uses the [nftables netdev hooks, counters and named quotas](https
 [Polkit action defaults](https://www.freedesktop.org/software/polkit/docs/latest/polkit.8).
 These references describe the underlying primitives; hardware acceptance tests are
 still necessary for the actual Wi-Fi driver and hostapd installation.
+
+Device reads use the last published monitor snapshot and never wait for monitor
+commands or the policy file lock. Saved devices show “Hotspot off” when monitoring
+is inactive without an error; monitoring errors show “Status unavailable”. Policy
+controls refresh from saved data after successful actions and preserve unsaved edits.

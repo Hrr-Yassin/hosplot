@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased — device dashboard and persistent policies
+## Unreleased — controller and engine corrections
+
+- Separate enabled service state from running indication; allow stopping attention
+  phases, display safe backend failures, and refresh saved policy controls without
+  overwriting unsaved edits. Distinguish hotspot-off from monitoring errors.
+- Sanitize device-operation failures and publish cached device snapshots so reads
+  do not wait for monitor commands or policy locks. Keep Polkit checks unchanged.
+- Wire startup to same-SSID, strongest-allowed 2.4 GHz scanning and route-aware
+  subnet selection; restore temporary profiles on cleanup and stop. Remove fixed
+  BSSID/channel assumptions and adapter-specific diagnostics.
+- Consolidate engine tests under tests/, cover real startup paths with mocked
+  commands, skip unavailable historical baselines, and remove reference/bytecode
+  artifacts. Retain Shell 50 compatibility metadata pending validation of 49.
+
+## Previous — device dashboard and persistent policies
 
 - Create `feature/device-dashboard-policies` from clean `e6dda45` after reviewing
   the complete project and five existing commits; preserve existing work.

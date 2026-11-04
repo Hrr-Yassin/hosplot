@@ -52,6 +52,7 @@ class Devices:
     def __init__(self, controller, path=Path('/var/lib/fedora-mobile-hotspot/devices.json'), clock=time.monotonic):
         self.controller, self.path, self.clock = controller, path, clock
         self.lock = threading.RLock()
+        self.cache_lock = threading.Lock()
         self.records = {}
         self.sessions = {}
         self.samples = {}
@@ -60,14 +61,47 @@ class Devices:
         self.error = ''
         self.available = False
         self.transaction_depth = 0
-        if path.exists():
-            data = json.loads(path.read_text())
-            for mac, record in data.items():
-                mac_address(mac)
-                policy_value(record['policy'])
-                if any(type(record[k]) is not int or record[k] < 0 for k in ('upload_bytes', 'download_bytes')):
-                    raise ValueError('Invalid saved accounting data.')
-            self.records = data
+        self.disk_identity = None
+        self.saved_content = None
+        self.last_save = self.clock()
+        self.acl = {}
+        self.acl_refresh = 0
+        self.load_error = False
+        try:
+            self.load()
+        except (ValueError, KeyError, TypeError, OSError):
+            self.load_error = True
+            self.error = 'Saved device data is invalid. Restore devices.json from a trusted backup; it has not been overwritten.'
+
+        self._publish_snapshot()
+
+    def load(self):
+        if not self.path.exists():
+            return
+        stat = self.path.stat()
+        identity = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if identity == self.disk_identity:
+            return
+        content = self.path.read_text()
+        data = json.loads(content)
+        if not isinstance(data, dict) or len(data) > 512:
+            raise ValueError('Invalid device history.')
+        for mac, record in data.items():
+            if mac_address(mac) != mac:
+                raise ValueError('Invalid saved MAC address.')
+            policy_value(record['policy'])
+            if any(type(record[k]) is not int or record[k] < 0 for k in ('upload_bytes', 'download_bytes')):
+                raise ValueError('Invalid saved accounting data.')
+            if set(record) != {'policy', 'upload_bytes', 'download_bytes', 'name', 'ipv4', 'last_seen'}:
+                raise ValueError('Invalid saved device fields.')
+            if any(record[k] is not None and not isinstance(record[k], str) for k in ('name', 'ipv4')):
+                raise ValueError('Invalid saved device metadata.')
+            if record['last_seen'] is not None and type(record['last_seen']) is not int:
+                raise ValueError('Invalid saved timestamp.')
+        self.records = data
+        self.disk_identity = identity
+        self.saved_content = json.dumps(data, sort_keys=True)
+        self.load_error = False
 
     @contextmanager
     def transaction(self):
@@ -78,8 +112,17 @@ class Devices:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.path.parent / 'devices.lock').open('a') as stream:
             fcntl.flock(stream, fcntl.LOCK_EX)
-            if self.path.exists():
-                self.records = json.loads(self.path.read_text())
+            try:
+                self.load()
+                if self.load_error:
+                    raise ValueError('Saved device data is invalid.')
+            except (ValueError, KeyError, TypeError, OSError):
+                self.load_error = True
+                self.available = False
+                self.error = 'Saved device data is invalid. Restore devices.json from a trusted backup; it has not been overwritten.'
+                self._publish_snapshot()
+                self.controller.command(['systemctl', 'stop', self.controller.engine.UNIT], timeout=90)
+                raise ValueError('Saved device data is invalid.') from None
             self.transaction_depth += 1
             try:
                 yield
@@ -102,15 +145,24 @@ class Devices:
             self.save()
 
     def save(self):
+        if self.load_error:
+            raise ValueError('Saved device data is invalid.')
+        content = json.dumps(self.records, sort_keys=True)
+        if content == self.saved_content:
+            return
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix='.devices-', dir=self.path.parent)
         try:
             with os.fdopen(fd, 'w') as stream:
                 os.fchmod(stream.fileno(), 0o600)
-                json.dump(self.records, stream)
+                stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
+            stat = self.path.stat()
+            self.disk_identity = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            self.saved_content = content
+            self.last_save = self.clock()
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
@@ -130,7 +182,9 @@ class Devices:
         return out
 
     def hostapd(self, cfg, *args):
-        return self.run(['hostapd_cli', '-p', str(self.controller.engine.RUN / 'hostapd'),
+        ctrl = str(self.controller.engine.RUN / 'hostapd')
+        # hostapd cannot reply to sockets in the controller's PrivateTmp.
+        return self.run(['hostapd_cli', '-p', ctrl, '-s', ctrl,
                          '-i', cfg['ap_iface'], *args])
 
     def nft(self, script):
@@ -208,6 +262,8 @@ class Devices:
                 if any(r['policy'] != DEFAULT for r in self.records.values()):
                     self.controller.command(['systemctl', 'stop', self.controller.engine.UNIT], timeout=90)
                 raise
+            finally:
+                self._publish_snapshot()
 
     def _tick(self):
         service = self.controller.service_state()
@@ -216,6 +272,8 @@ class Devices:
             self.samples.clear()
             self.available = False
             self.identity = None
+            self.acl.clear()
+            self.save()
             return
         runtime = self.controller.engine.read_state()
         if runtime.get('phase') != 'running':
@@ -264,10 +322,12 @@ class Devices:
         for mac, record in self.records.items():
             exhausted = self.exhausted(record)
             denied = record['policy']['blocked'] or (exhausted and record['policy']['quota_action'] == 'block')
-            # Reconcile ACL on every pass: hostapd can restart without the VIF changing.
-            result = self.hostapd(cfg, 'deny_acl', 'ADD_MAC' if denied else 'DEL_MAC', mac)
-            if 'FAIL' in result or 'UNKNOWN COMMAND' in result:
-                raise RuntimeError('Hostapd ACL update failed.')
+            # Periodic reconciliation also covers hostapd restarts on the same VIF.
+            if self.acl.get(mac) != denied or now >= self.acl_refresh:
+                result = self.hostapd(cfg, 'deny_acl', 'ADD_MAC' if denied else 'DEL_MAC', mac)
+                if 'FAIL' in result or 'UNKNOWN COMMAND' in result:
+                    raise RuntimeError('Hostapd ACL update failed.')
+                self.acl[mac] = denied
             if (denied or exhausted) and mac in stations:
                 result = self.hostapd(cfg, 'deauthenticate', mac)
                 if 'FAIL' in result:
@@ -280,23 +340,35 @@ class Devices:
                          max(0, down - previous[2]) / (now - previous[0])]
             self.samples[mac] = (now, up, down, *rates)
         self.available = True
-        self.save()
+        if now >= self.acl_refresh:
+            self.acl_refresh = now + 30
+        if self.saved_content is None or now - self.last_save >= 30:
+            self.save()
+
+    def _publish_snapshot(self):
+        # Caller holds the monitor lock; readers only take the independent cache lock.
+        now = self.clock()
+        rows = []
+        for mac, record in sorted(self.records.items()):
+            connected = mac in self.sessions and self.available
+            sample = self.samples.get(mac)
+            rows.append(dict(mac=mac, **copy.deepcopy(record),
+                connected=connected if self.available else None,
+                duration_seconds=int(now - self.sessions[mac]) if connected else None,
+                upload_bps=sample[3] if connected and sample else None,
+                download_bps=sample[4] if connected and sample else None,
+                quota_reached=self.exhausted(record),
+                randomized=bool(int(mac[:2], 16) & 2)))
+        # Serialized JSON is immutable, and encoding never holds the reader lock.
+        snapshot = json.dumps(dict(devices=rows, available=self.available, error=self.error))
+        with self.cache_lock:
+            self.cache = snapshot
 
     def snapshot(self):
-        with self.lock, self.transaction():
-            now = self.clock()
-            rows = []
-            for mac, record in sorted(self.records.items()):
-                connected = mac in self.sessions and self.available
-                sample = self.samples.get(mac)
-                rows.append(dict(mac=mac, **copy.deepcopy(record),
-                    connected=connected if self.available else None,
-                    duration_seconds=int(now - self.sessions[mac]) if connected else None,
-                    upload_bps=sample[3] if connected and sample else None,
-                    download_bps=sample[4] if connected and sample else None,
-                    quota_reached=self.exhausted(record),
-                    randomized=bool(int(mac[:2], 16) & 2)))
-            return dict(devices=rows, available=self.available, error=self.error)
+        with self.cache_lock:
+            cached = self.cache
+        # Decode outside the short lock; callers receive their own mutable copy.
+        return json.loads(cached)
 
     def set_policy(self, mac, policy):
         mac, policy = mac_address(mac), policy_value(policy)
@@ -337,4 +409,6 @@ class Devices:
                 raise ValueError('The hotspot is not active.')
             result = self.hostapd(self.controller.engine.load_config(), 'deauthenticate', mac)
             if 'FAIL' in result or 'UNKNOWN COMMAND' in result:
-                raise ValueError('The device could not be disconnected.')
+                raise RuntimeError('The device could not be disconnected.')
+            self.sessions.pop(mac, None)
+            self._publish_snapshot()

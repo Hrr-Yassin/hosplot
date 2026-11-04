@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
@@ -32,6 +34,69 @@ class DeviceTests(unittest.TestCase):
         original_read = Path.read_text
         self.identity.start().side_effect = lambda path, *a, **kw: '12' if str(path).startswith('/sys/class/net/') else original_read(path, *a, **kw)
         self.addCleanup(self.identity.stop)
+
+    def test_corrupt_history_is_preserved_and_fails_closed(self):
+        for content in ('{', '[]', '{"invalid": {}}'):
+            with self.subTest(content=content):
+                self.devices.path.write_text(content)
+                restarted = Devices(self.controller, self.devices.path)
+                self.assertIn('invalid', restarted.snapshot()['error'])
+                with self.assertRaises(ValueError):
+                    restarted.tick()
+                self.assertEqual(self.devices.path.read_text(), content)
+                self.controller.command.assert_any_call(
+                    ['systemctl', 'stop', 'fedora-mobile-hotspot.service'], timeout=90)
+
+    def test_stable_poll_skips_acl_and_batches_accounting_writes(self):
+        self.devices.tick()
+        original = self.devices.path.stat().st_mtime_ns
+        self.devices.hostapd.reset_mock()
+        self.clock.return_value = 102
+        self.devices.tick()
+        self.assertEqual(self.devices.path.stat().st_mtime_ns, original)
+        self.assertFalse(any(c.args[1] == 'deny_acl' for c in self.devices.hostapd.call_args_list))
+        self.clock.return_value = 132
+        self.devices.tick()
+        self.assertTrue(any(c.args[1] == 'deny_acl' for c in self.devices.hostapd.call_args_list))
+
+    def test_getdevices_does_not_wait_for_blocked_tick(self):
+        import service
+        self.devices.tick()
+        entered, release = threading.Event(), threading.Event()
+        def blocked():
+            entered.set()
+            release.wait(3)
+        self.devices._tick = blocked
+        worker = threading.Thread(target=self.devices.tick)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            api = object.__new__(service.Service)
+            api.devices = self.devices
+            replies = []
+            api.dispatch = lambda sender, action, work, reply, error: reply(work())
+            started = time.monotonic()
+            api.GetDevices('test', replies.append, self.fail)
+            self.assertLess(time.monotonic() - started, .25)
+            result = json.loads(replies[0])
+            self.assertEqual(result['devices'][0]['mac'], MAC)
+            result['devices'][0]['policy']['blocked'] = True
+            self.assertFalse(self.devices.snapshot()['devices'][0]['policy']['blocked'])
+        finally:
+            release.set()
+            worker.join(3)
+
+    def test_cache_refreshed_after_mutations_and_off_tick(self):
+        self.devices.set_policy(MAC, dict(DEFAULT, upload_kbps=42))
+        self.assertEqual(self.devices.snapshot()['devices'][0]['policy']['upload_kbps'], 42)
+        self.devices.disconnect(MAC)
+        self.assertFalse(self.devices.snapshot()['devices'][0]['connected'])
+        self.devices.reset_usage(MAC)
+        self.assertEqual(self.devices.snapshot()['devices'][0]['upload_bytes'], 0)
+        self.controller.service_state.return_value = 'inactive'
+        self.devices.tick()
+        self.assertIsNone(self.devices.snapshot()['devices'][0]['connected'])
+        self.assertEqual(self.devices.snapshot()['error'], '')
 
     def test_validation_prevents_injection_and_invalid_limits(self):
         for value in ('ff:ff:ff:ff:ff:ff', '00:00:00:00:00:00', MAC + '; reboot', 'invalid'):

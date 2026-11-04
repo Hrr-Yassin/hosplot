@@ -39,7 +39,7 @@ class Controller:
 
     def service_state(self):
         rc, out = self.command(['systemctl', 'show', self.engine.UNIT,
-                                '--property=ActiveState', '--value'])
+                                '--property=ActiveState', '--value'], timeout=3)
         if rc or out.strip() not in ('active', 'inactive', 'failed', 'activating',
                                      'deactivating', 'reloading', 'refreshing', 'maintenance'):
             raise ControlError('Cannot query the hotspot unit. Check its installation.')
@@ -51,8 +51,13 @@ class Controller:
         state = self.engine.read_state() if service == 'active' else {}
         count = -1
         if service == 'active' and state.get('phase') == 'running':
-            rc, out = self.command(['hostapd_cli', '-p', str(self.engine.RUN / 'hostapd'),
-                                    '-i', cfg['ap_iface'], 'all_sta'])
+            # Replies must use a shared runtime path, outside PrivateTmp.
+            ctrl = str(self.engine.RUN / 'hostapd')
+            try:
+                rc, out = self.command(['hostapd_cli', '-p', ctrl, '-s', ctrl,
+                                        '-i', cfg['ap_iface'], 'all_sta'], timeout=3)
+            except subprocess.TimeoutExpired:
+                rc, out = 124, ''
             if rc == 0 and 'FAIL' not in out:
                 count = len(associated_macs(out))
         # Explicit allowlist: never serialize configuration or raw state/error output.
@@ -61,6 +66,22 @@ class Controller:
                            'error': ('Hotspot needs attention. Run sudo fedora-mobile-hotspot doctor '
                                      'and inspect the service journal.')
                            if service == 'failed' or state.get('phase') in ('error', 'degraded') else ''})
+
+    def connection_qr(self):
+        # Credentials stay out of status replies, command arguments and disk artifacts.
+        try:
+            import qrcode
+        except ImportError:
+            raise ControlError('Install python3-qrcode to display the Wi-Fi QR code.') from None
+        with self.lock:
+            cfg = self.engine.load_config()
+            def escape(value):
+                return "".join("\\" + char if char in "\\;,:\"" else char for char in value)
+            payload = f"WIFI:T:WPA;S:{escape(cfg['ssid'])};P:{escape(cfg['passphrase'])};;"
+            code = qrcode.QRCode(border=4, error_correction=qrcode.constants.ERROR_CORRECT_M)
+            code.add_data(payload)
+            code.make(fit=True)
+            return json.dumps({'ssid': cfg['ssid'], 'matrix': code.get_matrix()})
 
     def set_enabled(self, enabled):
         with self.lock:

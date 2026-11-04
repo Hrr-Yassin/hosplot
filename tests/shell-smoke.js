@@ -29,20 +29,90 @@ export async function run() {
         await object._refresh();
     };
     policy('AllowManagement', '(b)', true);
-    await object.setEnabled(true);
     await refresh();
+    let opened = 0;
+    const openPreferences = object.openPreferences;
+    object.openPreferences = () => opened++;
+    object._indicator.toggle.devicesItem.emit('activate', null);
+    if (opened !== 1)
+        throw new Error('Device dashboard navigation handler failed');
+    object.openPreferences = openPreferences;
+    // Exercise the real Shell preferences D-Bus launch from the menu handler.
+    let launched = false;
+    object.openPreferences = async () => {
+        await openPreferences.call(object);
+        launched = true;
+    };
+    object._indicator.toggle.devicesItem.emit('activate', null);
+    for (let i = 0; i < 100 && !launched; i++)
+        await Scripting.sleep(50);
+    if (!launched)
+        throw new Error('Direct Quick Settings preferences launch failed');
+    object.openPreferences = async () => { throw new Error('Expected launch rejection'); };
+    try {
+        if (await object.showPreferences() !== false)
+            throw new Error('Preferences launch rejection was not reported');
+    } finally {
+        object.openPreferences = openPreferences;
+    }
+
+    object._indicator.toggle.menu.close();
+    opened = 0;
+    object.openPreferences = () => opened++;
+    object._indicator.toggle.powerItem.emit('activate', null);
+    while (object._busy)
+        await Scripting.sleep(20);
+    await refresh();
+    if (opened !== 0 || object._indicator.toggle.menu.isOpen)
+        throw new Error('Starting hotspot opened Settings or the popup automatically');
+    await object.showQR();
+    if (object._indicator.toggle.menu.isOpen)
+        throw new Error('QR loading opened the popup automatically');
+    object.openPreferences = openPreferences;
     if (!object._indicator.toggle.checked || !object._indicator.icon.visible)
         throw new Error('Active service is not visibly enabled');
+    if (!object._indicator.icon.get_style()?.includes('#33d17a'))
+        throw new Error('Active panel color missing');
+    object._indicator.toggle.emit('clicked', 1);
+    if (!object._indicator.toggle.menu.isOpen)
+        throw new Error('Clicking the hotspot tile did not open the QR submenu');
+    if (!object._indicator.toggle.checked)
+        throw new Error('Opening the QR submenu stopped the hotspot');
+    policy('AllowManagement', '(b)', false);
+    for (let i = 0; i < 100 && object._indicator.toggle.qrRequest; i++)
+        await Scripting.sleep(20);
+    if (!object._indicator.toggle.qrItem.visible || !object._indicator.toggle.qrMatrix)
+        throw new Error('QR code did not appear automatically in popup');
+    await object.showQR();
+    if (!object._indicator.toggle.qrMatrix || !object._indicator.toggle.qrArea.visible)
+        throw new Error('Inline QR failed without administrator authorization');
+    object._indicator.toggle.menu.close();
+    if (object._indicator.toggle.qrMatrix !== null)
+        throw new Error('QR credentials retained after closing popup');
+    object._indicator.toggle.menu.open();
+    object._indicator.toggle.menu.close();
+    object._indicator.toggle.menu.open();
+    for (let i = 0; i < 100 && object._indicator.toggle.qrRequest; i++)
+        await Scripting.sleep(20);
+    if (!object._indicator.toggle.qrMatrix)
+        throw new Error('QR failed after quickly reopening the submenu');
+    object._indicator.toggle.menu.close();
+    policy('AllowManagement', '(b)', true);
     for (const state of ['activating', 'deactivating', 'failed', 'inactive']) {
         policy('SetServiceState', '(s)', state);
         await refresh();
         if (object._indicator.toggle.checked || object._indicator.icon.visible)
             throw new Error(`Incorrect active indication for ${state}`);
+        if (object._indicator.icon.get_style()?.includes('#33d17a'))
+            throw new Error(`Stale active color for ${state}`);
         if (['activating', 'deactivating'].includes(state) && object._indicator.toggle.reactive)
             throw new Error('Toggle is reactive during service transition');
     }
     policy('SetServiceState', '(s)', '');
-    await object.setEnabled(false);
+    await refresh();
+    object._indicator.toggle.powerItem.emit('activate', null);
+    while (object._busy)
+        await Scripting.sleep(20);
     await refresh();
     if (object._indicator.toggle.checked)
         throw new Error('Power off did not synchronize');
@@ -71,5 +141,5 @@ export async function run() {
             }
         });
     });
-    print('Hotspot GNOME 50 Quick Settings lifecycle smoke test passed.');
+    print('Hotspot Quick Settings lifecycle smoke test passed.');
 }

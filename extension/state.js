@@ -3,7 +3,9 @@ export function viewState(state) {
     const transitioning = ['activating', 'deactivating', 'reloading', 'refreshing'].includes(state.service) ||
         (state.service === 'active' && state.phase === 'starting');
     const on = state.service === 'active' && state.phase === 'running';
-    return {on, transitioning, editable: ['inactive', 'failed'].includes(state.service),
+    const enabled = ['active', 'activating', 'reloading', 'refreshing'].includes(state.service);
+    const needsAttention = state.service === 'active' && ['degraded', 'error', 'waiting-upstream'].includes(state.phase);
+    return {on, enabled, transitioning, needsAttention, editable: ['inactive', 'failed'].includes(state.service),
         subtitle: `${on ? 'On' : transitioning ? 'Changing' : state.service === 'failed' ? 'Failed' : state.service === 'active' ? 'Needs attention' : 'Off'} · ${state.ssid}`,
         icon: on ? 'network-wireless-hotspot-symbolic' : 'network-wireless-offline-symbolic'};
 }

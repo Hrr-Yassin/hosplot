@@ -1,13 +1,12 @@
 # Architecture and authorization
 
-The original Python hotspot engine still manages NetworkManager profile cloning,
-regulatory checks, STA/AP channels, hostapd, dnsmasq, IPv4 NAT, systemd cleanup and
-upstream recovery. The only functional engine changes are in `Hotspot.start_ap`:
-run the installed device-policy helper before hostapd, add the deny file and client
-isolation, publish the selected subnet, and close the parent's hostapd log handle.
-Tests compare the rest of its AST with commit `e6dda45`. The `.original` file is a
-historical reference, not an installed engine; remaining untranslated strings were
-corrected in both files.
+The Python engine manages NetworkManager profile cloning, regulatory checks,
+STA/AP channels, hostapd, dnsmasq, IPv4 NAT, systemd cleanup and upstream recovery.
+Service startup runs preflight, scans for the strongest allowed same-SSID 2.4 GHz
+BSSID when needed, and selects a private /24 with no main-table route overlap.
+The chosen subnet is published in runtime state. Cleanup restores the original
+profile only while the temporary one is still active, preserving manual changes.
+The device-policy helper runs before hostapd accepts clients.
 
 ```text
 GNOME Shell Quick Settings             GTK/libadwaita preferences
@@ -61,7 +60,9 @@ The GLib event loop handles D-Bus and Polkit callbacks. A bounded queue of eight
 requests and a two-worker executor handle desktop requests. A separate monitoring
 thread continues enforcing policies when no desktop client is open. Device operations
 and the startup helper share a file lock; saved data is reloaded under it to avoid
-stale writers. Configuration/power changes retain the existing controller mutex.
+stale writers. The monitor publishes a detached snapshot after each tick under a
+separate short cache lock. GetDevices copies this cache without taking the monitor
+lock or the policy file lock. Device mutations refresh the cache. Configuration/power changes retain the existing controller mutex.
 The root systemd unit uses restrictive umask, private temporary storage, protected
 homes, no-new-privileges, and a private state directory. It is enabled at boot,
 restart-on-failure, and independently D-Bus activatable.
@@ -70,8 +71,10 @@ restart-on-failure, and independently D-Bus activatable.
 
 The Shell module imports no GTK. Native `QuickMenuToggle.checked` provides the
 GNOME accent background, the icon changes between hotspot and offline, and the
-visible active panel indicator is green. Both desktop views use tested pure state
-mapping. Only systemd active **and** runtime phase running display as On. Startup
+panel indicator remains visible while off and is green while running. Both desktop views use tested pure state
+mapping. The power controls reflect enabled service states (active/activating/reloading/refreshing).
+Only active/running makes the indicator green; active attention phases remain
+checked and can be switched off. Startup
 and shutdown disable the power control; failures and controller unavailability
 clear the active indication. Two-second asynchronous polls also observe CLI-driven
 changes. Error messages never expose raw subprocess output or credentials.

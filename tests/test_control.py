@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,21 @@ class ControlTests(unittest.TestCase):
         self.control = Controller(self.engine)
         self.state = patch.object(self.control, 'service_state', return_value='inactive').start()
         self.addCleanup(patch.stopall)
+
+    def test_connection_qr_encodes_escaped_credentials_without_changing_config(self):
+        from unittest.mock import Mock
+        fake = Mock()
+        fake.QRCode.return_value.get_matrix.return_value = [[True, False], [False, True]]
+        self.engine.CONF.write_text('[hotspot]\nssid = Cafe;Wi:Fi\npassphrase = test;pass:123\n')
+        original = self.engine.CONF.read_text()
+        with patch.dict(sys.modules, {'qrcode': fake}):
+            result = json.loads(self.control.connection_qr())
+        fake.QRCode.return_value.add_data.assert_called_once_with(
+            r'WIFI:T:WPA;S:Cafe\;Wi\:Fi;P:test\;pass\:123;;')
+        self.assertEqual(result['matrix'], [[True, False], [False, True]])
+        self.assertEqual(result['ssid'], 'Cafe;Wi:Fi')
+        self.assertNotIn('passphrase', result)
+        self.assertEqual(self.engine.CONF.read_text(), original)
 
     def test_preserves_comments_unknown_settings_and_secret(self):
         original = '# custom\n[hotspot]\nssid = Old\npassphrase = keep-this-secret\ncountry = MA\ncustom = value\n'
@@ -71,6 +87,17 @@ class ControlTests(unittest.TestCase):
             with self.assertRaises(ControlError) as error:
                 self.control.set_enabled(True)
             self.assertNotIn('password123', str(error.exception))
+
+    def test_station_timeout_preserves_power_status(self):
+        self.state.return_value = 'active'
+        with patch.object(self.engine, 'read_state', return_value={'phase': 'running'}), \
+             patch.object(self.control, 'command', side_effect=subprocess.TimeoutExpired('hostapd_cli', 3)) as command:
+            result = json.loads(self.control.status())
+        self.assertEqual(result['service'], 'active')
+        self.assertEqual(result['phase'], 'running')
+        self.assertEqual(result['devices'], -1)
+        args = command.call_args.args[0]
+        self.assertEqual(args[args.index('-s') + 1], str(self.engine.RUN / 'hostapd'))
 
     def test_atomic_failure_preserves_existing_file(self):
         self.engine.CONF.write_text('[hotspot]\nssid = Original\n')

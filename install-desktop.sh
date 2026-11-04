@@ -6,7 +6,7 @@ staging=${DESTDIR:-}
 if [[ -z "$staging" ]]; then
     [[ $EUID -eq 0 ]] || { echo 'Run: sudo bash install-desktop.sh' >&2; exit 1; }
     [[ -x /usr/local/sbin/fedora-mobile-hotspot ]] || { echo 'Install the existing engine first using install.sh.' >&2; exit 1; }
-    python3 -c 'import dbus; from gi.repository import GLib'
+    python3 -c 'import dbus, qrcode; from gi.repository import GLib'
     for tool in nft tc hostapd_cli; do
         command -v "$tool" >/dev/null || { echo 'Install nftables, iproute-tc and hostapd first.' >&2; exit 1; }
     done

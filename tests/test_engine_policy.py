@@ -33,7 +33,7 @@ class EnginePolicyTests(unittest.TestCase):
                 events.append('prepare')
             return (0, '', '')
         with patch('pathlib.Path.exists', return_value=True), \
-             patch.object(self.engine, 'write_state'), \
+             patch.object(self.engine, 'write_state') as state, \
              patch.object(self.engine, 'sh', side_effect=command), \
              patch.object(self.engine, 'iw_devs', return_value={'hotspot0': {'freq': 2412}}), \
              patch.object(self.engine.subprocess, 'Popen', side_effect=lambda *a, **kw: events.append('hostapd')), \
@@ -41,6 +41,7 @@ class EnginePolicyTests(unittest.TestCase):
              patch.object(self.hotspot, 'wait_enabled', return_value=True):
             self.hotspot.start_ap(2412)
         self.assertEqual(events, ['prepare', 'hostapd'])
+        self.assertNotIn('running', [call.kwargs.get('phase') for call in state.call_args_list])
         conf = (self.engine.RUN / 'hostapd.conf').read_text()
         self.assertIn('ap_isolate=1', conf)
         self.assertIn('deny_mac_file=' + str(self.engine.RUN / 'device-deny'), conf)

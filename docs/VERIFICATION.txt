@@ -1,0 +1,126 @@
+$ python3 -B -m unittest -v discover -s tests
+python3 -m unittest: error: unrecognized arguments: -s tests
+exit: 2 (argument order corrected below)
+
+$ python3 -B -m unittest discover -s tests -v
+test_atomic_failure_preserves_existing_file (test_control.ControlTests.test_atomic_failure_preserves_existing_file) ... ok
+test_command_failure_sanitized (test_control.ControlTests.test_command_failure_sanitized) ... ok
+test_configure_refused_during_all_live_states (test_control.ControlTests.test_configure_refused_during_all_live_states) ... ok
+test_count_associated_devices_not_dhcp_leases (test_control.ControlTests.test_count_associated_devices_not_dhcp_leases) ... ok
+test_invalid_inputs_never_written (test_control.ControlTests.test_invalid_inputs_never_written) ... ok
+test_preserves_comments_unknown_settings_and_secret (test_control.ControlTests.test_preserves_comments_unknown_settings_and_secret) ... ok
+test_restart_reloads_saved_configuration (test_control.ControlTests.test_restart_reloads_saved_configuration) ... ok
+test_stale_state_not_reported_after_stop (test_control.ControlTests.test_stale_state_not_reported_after_stop) ... ok
+test_status_allowlist_no_secret_or_raw_error (test_control.ControlTests.test_status_allowlist_no_secret_or_raw_error) ... ok
+test_symlink_refused (test_control.ControlTests.test_symlink_refused) ... ok
+test_bandwidth_upload_ingress_download_egress_and_unlimited (test_devices.DeviceTests.test_bandwidth_upload_ingress_download_egress_and_unlimited) ... ok
+test_cache_refreshed_after_mutations_and_off_tick (test_devices.DeviceTests.test_cache_refreshed_after_mutations_and_off_tick) ... ok
+test_disconnect_quota_does_not_add_mac_to_deny_list (test_devices.DeviceTests.test_disconnect_quota_does_not_add_mac_to_deny_list) ... ok
+test_disconnect_refuses_stopped_service_and_invalid_mac (test_devices.DeviceTests.test_disconnect_refuses_stopped_service_and_invalid_mac) ... ok
+test_enforcement_failure_stops_protected_hotspot (test_devices.DeviceTests.test_enforcement_failure_stops_protected_hotspot) ... ok
+test_firewall_shared_quota_and_mac_blocks_both_directions (test_devices.DeviceTests.test_firewall_shared_quota_and_mac_blocks_both_directions) ... ok
+test_getdevices_does_not_wait_for_blocked_tick (test_devices.DeviceTests.test_getdevices_does_not_wait_for_blocked_tick) ... ok
+test_measured_rates_and_first_sample_unavailable (test_devices.DeviceTests.test_measured_rates_and_first_sample_unavailable) ... ok
+test_policy_persists_and_quota_block_deauthenticates (test_devices.DeviceTests.test_policy_persists_and_quota_block_deauthenticates) ... ok
+test_prepare_applies_policies_before_writing_hostapd_deny_file (test_devices.DeviceTests.test_prepare_applies_policies_before_writing_hostapd_deny_file) ... ok
+test_reset_does_not_restore_old_counter (test_devices.DeviceTests.test_reset_does_not_restore_old_counter) ... ok
+test_tracking_lease_expiry_reconnect_and_duration (test_devices.DeviceTests.test_tracking_lease_expiry_reconnect_and_duration) ... ok
+test_validation_prevents_injection_and_invalid_limits (test_devices.DeviceTests.test_validation_prevents_injection_and_invalid_limits) ... ok
+test_preparation_failure_never_starts_hostapd (test_engine_policy.EnginePolicyTests.test_preparation_failure_never_starts_hostapd) ... [fmh] Starting AP 'Fedora-Hotspot' on channel 1 (2412 MHz).
+ok
+test_saved_policy_preparation_precedes_hostapd_and_adds_isolation (test_engine_policy.EnginePolicyTests.test_saved_policy_preparation_precedes_hostapd_and_adds_isolation) ... [fmh] Starting AP 'Fedora-Hotspot' on channel 1 (2412 MHz).
+[fmh] AP active.
+ok
+test_6ghz_error_is_generic (test_hotspot.HotspotTests.test_6ghz_error_is_generic) ... ok
+test_active_degraded_service_is_not_success (test_hotspot.HotspotTests.test_active_degraded_service_is_not_success) ... ok
+test_allowed_upstream_does_not_touch_networkmanager (test_hotspot.HotspotTests.test_allowed_upstream_does_not_touch_networkmanager) ... ok
+test_cmd_run_disabled_fallback_and_missing_same_ssid_fail (test_hotspot.HotspotTests.test_cmd_run_disabled_fallback_and_missing_same_ssid_fail) ... [fmh] ERROR : Upstream channel 5200 MHz cannot host an AP when auto_fallback is disabled.
+[fmh] ERROR : No allowed 2.4 GHz access point with the active profile's SSID was found.
+ok
+test_cmd_run_failure_also_restores_profile (test_hotspot.HotspotTests.test_cmd_run_failure_also_restores_profile) ... [fmh] The driver supports STA+AP on a shared channel only.
+[fmh] The upstream network uses channel 6 (2437 MHz) ; the AP will use the same channel.
+[fmh] ERROR : mock failure
+ok
+test_cmd_run_real_preflight_scans_strongest_allowed_same_ssid_and_restores (test_hotspot.HotspotTests.test_cmd_run_real_preflight_scans_strongest_allowed_same_ssid_and_restores) ... [fmh] The driver supports STA+AP on a shared channel only.
+[fmh] The upstream network uses channel 6 (2437 MHz) ; the AP will use the same channel.
+ok
+test_dns_failure_never_publishes_running (test_hotspot.HotspotTests.test_dns_failure_never_publishes_running) ... ok
+test_dns_short_response_returns_false (test_hotspot.HotspotTests.test_dns_short_response_returns_false) ... ok
+test_failed_activation_removes_temporary_profile (test_hotspot.HotspotTests.test_failed_activation_removes_temporary_profile) ... ok
+test_fallback_can_be_disabled (test_hotspot.HotspotTests.test_fallback_can_be_disabled) ... ok
+test_fallback_clones_uuid_and_preserves_original (test_hotspot.HotspotTests.test_fallback_clones_uuid_and_preserves_original) ... ok
+test_loopback_subnet_rejected (test_hotspot.HotspotTests.test_loopback_subnet_rejected) ... ok
+test_never_connect_to_other_ssid (test_hotspot.HotspotTests.test_never_connect_to_other_ssid) ... ok
+test_preflight_disabled_radar_and_noir_all_fallback (test_hotspot.HotspotTests.test_preflight_disabled_radar_and_noir_all_fallback) ... [fmh] The driver supports STA+AP on a shared channel only.
+[fmh] The upstream network uses channel 6 (2437 MHz) ; the AP will use the same channel.
+[fmh] The driver supports STA+AP on a shared channel only.
+[fmh] The upstream network uses channel 6 (2437 MHz) ; the AP will use the same channel.
+[fmh] The driver supports STA+AP on a shared channel only.
+[fmh] The upstream network uses channel 6 (2437 MHz) ; the AP will use the same channel.
+ok
+test_real_frequency_format (test_hotspot.HotspotTests.test_real_frequency_format) ... ok
+test_restore_does_not_override_user_network_change (test_hotspot.HotspotTests.test_restore_does_not_override_user_network_change) ... ok
+test_restore_failure_preserves_recovery_state (test_hotspot.HotspotTests.test_restore_failure_preserves_recovery_state) ... ok
+test_restore_original_when_fallback_active (test_hotspot.HotspotTests.test_restore_original_when_fallback_active) ... ok
+test_running_only_after_dns_start (test_hotspot.HotspotTests.test_running_only_after_dns_start) ... ok
+test_same_channel_combo_not_p2p_combo (test_hotspot.HotspotTests.test_same_channel_combo_not_p2p_combo) ... ok
+test_ssid_is_encoded_for_hostapd (test_hotspot.HotspotTests.test_ssid_is_encoded_for_hostapd) ... ok
+test_ssid_line_injection_rejected (test_hotspot.HotspotTests.test_ssid_line_injection_rejected) ... ok
+test_stop_calls_cleanup_and_profile_restoration (test_hotspot.HotspotTests.test_stop_calls_cleanup_and_profile_restoration) ... ok
+test_stop_failure_does_not_cleanup_live_service (test_hotspot.HotspotTests.test_stop_failure_does_not_cleanup_live_service) ... ok
+test_subnet_avoids_overlapping_route_not_just_gateway (test_hotspot.HotspotTests.test_subnet_avoids_overlapping_route_not_just_gateway) ... ok
+test_subnet_ignores_default_but_includes_ap_routes (test_hotspot.HotspotTests.test_subnet_ignores_default_but_includes_ap_routes) ... ok
+test_subnet_route_query_failure_is_explicit (test_hotspot.HotspotTests.test_subnet_route_query_failure_is_explicit) ... ok
+test_subnet_search_all_routes_and_exhaustion (test_hotspot.HotspotTests.test_subnet_search_all_routes_and_exhaustion) ... ok
+test_unknown_disabled_dfs_noir_6ghz_rejected (test_hotspot.HotspotTests.test_unknown_disabled_dfs_noir_6ghz_rejected) ... ok
+test_extension_install_and_backup (test_installation.InstallationTests.test_extension_install_and_backup) ... ok
+test_historical_engine_security_helpers (test_installation.InstallationTests.test_historical_engine_security_helpers) ... ok
+test_metadata_and_modules (test_installation.InstallationTests.test_metadata_and_modules) ... ok
+test_missing_historical_commit_skips_cleanly (test_installation.InstallationTests.test_missing_historical_commit_skips_cleanly) ... ok
+test_policy_requires_administrator_for_active_session (test_installation.InstallationTests.test_policy_requires_administrator_for_active_session) ... ok
+test_repository_hygiene_and_test_entrypoints (test_installation.InstallationTests.test_repository_hygiene_and_test_entrypoints) ... ok
+test_staged_controller_layout_and_permissions (test_installation.InstallationTests.test_staged_controller_layout_and_permissions) ... ok
+test_device_methods_return_fixed_safe_errors (test_service.DeviceServiceTests.test_device_methods_return_fixed_safe_errors) ... ok
+test_policy_runtime_error_is_sanitized (test_service.DeviceServiceTests.test_policy_runtime_error_is_sanitized) ... ok
+
+----------------------------------------------------------------------
+Ran 63 tests in 1.631s
+
+OK
+[OK] Hotspot stopped, VIF removed, NAT removed, forwarding restored.
+exit: 0
+
+$ node tests/ui-state.mjs
+UI service state and measured/unavailable value tests passed.
+Safe remote error presentation tests passed.
+Dashboard off/error status and policy edit/refresh tests passed.
+exit: 0
+
+$ dbus-run-session -- python3 -B tests/private_bus.py
+Private D-Bus: status, sender authorization, denial, authorized changes, sanitized errors and restart passed.
+exit: 0
+
+$ python3 -B tests/kernel_devices.py
+Kernel counters measured upload/download: 442 bytes
+64 kbit/s policers passed burst packets: 7 7 (less than 100 each)
+Kernel MAC blocking/unblocking, shared quota, restart persistence, and both bandwidth directions passed.
+exit: 0
+
+$ for f in extension/*.js; do cp "$f" /tmp/x.mjs && node --check /tmp/x.mjs; done
+(no output)
+exit: 0
+
+$ bash -n install.sh install-desktop.sh install-extension.sh
+(no output)
+exit: 0
+
+After the final immutable-JSON cache change, Python discovery was rerun:
+----------------------------------------------------------------------
+Ran 63 tests in 1.583s
+
+OK
+[OK] Hotspot stopped, VIF removed, NAT removed, forwarding restored.
+exit: 0
+
+The stop message above is produced by a fully mocked cmd_stop regression.
+No live systemctl operation was executed.

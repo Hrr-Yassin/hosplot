@@ -1,13 +1,13 @@
 # Installation, updates and removal
 
-Target: Fedora 44 Workstation with GNOME Shell 50. Run commands in the project
+Target: Fedora 44/45 Workstation with GNOME Shell 50/51. Run commands in the project
 checkout. Upgrading the engine requires planned downtime and disconnects clients.
 The development process does not install into the host or change the working AP.
 
 ## Install or update the complete feature
 
 ```bash
-sudo dnf install python3 python3-dbus python3-gobject gtk4 libadwaita polkit gnome-shell gnome-extensions-app iw iproute iproute-tc NetworkManager hostapd dnsmasq nftables
+sudo dnf install python3 python3-qrcode python3-dbus python3-gobject gtk4 libadwaita polkit gnome-shell gnome-extensions-app iw iproute iproute-tc NetworkManager hostapd dnsmasq nftables
 sudo fedora-mobile-hotspot stop     # existing installations only
 sudo bash install.sh
 sudo bash install-desktop.sh
@@ -44,7 +44,7 @@ the previous user copy under `~/.local/share/gnome-shell/mobile-hotspot-backups/
 ## Verification
 
 ```bash
-python3 -B -m unittest -v test_hotspot.py
+python3 -B -m unittest discover -s tests -v
 python3 -B -m unittest discover -s tests -v
 node tests/ui-state.mjs
 dbus-run-session -- python3 -B tests/private_bus.py
@@ -60,7 +60,7 @@ required kernel modules are disabled, use a disposable VM with them enabled.
 Private D-Bus tests use a fake Polkit service and engine, not the host system bus.
 Staged installer tests use temporary DESTDIRs. They do not install files on the host.
 
-For GNOME 50 test tooling and a working render node:
+For GNOME 50/51 test tooling and a working render node:
 
 ```bash
 dbus-run-session -- env FMH_PRIVATE_BUS_TEST=1 bash tests/run-shell-smoke.sh

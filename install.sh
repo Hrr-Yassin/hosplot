@@ -5,7 +5,7 @@ if [[ $EUID -ne 0 ]]; then
     echo 'Run: sudo bash install.sh' >&2
     exit 1
 fi
-python3 -B -m unittest -q test_hotspot.py
+python3 -B -m unittest discover -s tests -p 'test_hotspot.py' -q
 for tool in iw ip nmcli hostapd hostapd_cli dnsmasq; do
     if ! command -v "$tool" >/dev/null; then
         echo 'Install dependencies: sudo dnf install iw iproute NetworkManager hostapd dnsmasq nftables' >&2

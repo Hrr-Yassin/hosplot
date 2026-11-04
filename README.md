@@ -26,12 +26,15 @@ Stopping restores the original profile if the temporary profile is still active.
 
 Automatic fallback briefly interrupts upstream Wi-Fi and limits it to 2.4 GHz while sharing. Set `auto_fallback = no` in `/etc/fedora-mobile-hotspot.conf` to disable it. Regulatory restrictions are respected. With this adapter's one-channel STA+AP limit, a 5 GHz-only network whose channel forbids AP transmission requires a second adapter. This cannot guarantee Windows-equivalent behavior on every router/driver.
 
-The daemon follows upstream channel changes and retries when a compatible network returns. A change of upstream channel may reconnect hotspot clients. At startup it chooses another private subnet if the configured subnet overlaps LAN/VPN routes. Runtime subnet changes and moving the upstream to another physical adapter require stop/start. IPv4 sharing is supported; IPv6 sharing is not configured. Captive portals must be completed on the laptop first; network policies or VPN kill switches can still block forwarding.
+The daemon follows upstream channel changes and retries when a compatible network returns. A change of upstream channel may reconnect hotspot clients. At startup it checks the configured subnet, then 10.42.1.0/24 through
+10.42.254.0/24, then 192.168.0.0/24 through 192.168.255.0/24. It uses the first
+candidate overlapping no non-default IPv4 route in the main table (including AP
+routes), or fails clearly if none is free. Runtime subnet changes and moving the upstream to another physical adapter require stop/start. IPv4 sharing is supported; IPv6 sharing is not configured. Captive portals must be completed on the laptop first; network policies or VPN kill switches can still block forwarding.
 
 ## Verification
 
 ```bash
-python3 -B -m unittest -v test_hotspot.py
+python3 -B -m unittest discover -s tests -v
 sudo fedora-mobile-hotspot doctor
 sudo fedora-mobile-hotspot selftest
 sudo journalctl -u fedora-mobile-hotspot -n 60 --no-pager
@@ -39,20 +42,31 @@ sudo journalctl -u fedora-mobile-hotspot -n 60 --no-pager
 
 Unit tests simulate NetworkManager, regulatory restrictions, activation failure, rollback, routing conflicts, and startup readiness. `selftest` checks host services; connect a phone and test DHCP, DNS, Internet, and stop/restart separately. A successful ping is not guaranteed on networks that block ICMP.
 
-## GNOME Shell 50 desktop controls and device management
+## GNOME Shell 50 and 51 desktop controls and device management
 
-Quick Settings provides direct ON/OFF for active local sessions without repeated
-administrator prompts. The checked tile uses GNOME's accent, switches its icon,
-and tracks actual service/AP state. Settings show connected stations and saved
+Check your version with `gnome-shell --version`. Shell 50 and 51 are declared
+supported; Shell 49 has not been verified.
+
+Clicking the existing hotspot tile in Quick Settings opens its submenu, with
+Start/Stop Hotspot controls for active local sessions without repeated administrator
+prompts. The submenu shows a compact, scannable QR code
+below “Share your Wi-Fi connection”, without administrator authorization. Starting the hotspot keeps
+Settings closed. The checked tile uses GNOME's accent, switches its icon,
+and stays checked while the service is enabled, including degraded/error and
+waiting-upstream phases. The indicator turns green only for active/running;
+attention phases display “Needs attention” and can still be switched off. Settings show connected stations and saved
 device policies: DHCP names, MAC/IPv4, live rates, cumulative upload/download,
 observed duration, disconnect, block/unblock, bandwidth limits and combined quotas.
-Unavailable values are explicit. Device changes and network properties require
+Saved devices display “Hotspot off” while off; monitoring failures display
+“Status unavailable”. Unsaved policy edits survive polling; successful Apply policy
+and Reset usage refresh the saved values. Unavailable measurements are explicit. Device changes and network properties require
 briefly cached administrator authorization through a narrow Polkit/D-Bus API.
 
 The backend uses hostapd associations/ACLs, dnsmasq leases, nftables MAC counters
 and kernel quotas, and tc ingress/egress policers. Policies survive service restarts
-and are restored before hostapd accepts clients. The original Wi-Fi sharing engine
-retains its channel selection, upstream recovery and firewall behavior.
+and are restored before hostapd accepts clients. Startup selects the strongest allowed same-SSID 2.4 GHz BSSID when fallback is
+needed, chooses a subnet without route overlap, and restores temporary upstream
+profiles during cleanup.
 
 Install/update during a maintenance window (omit stop on a fresh installation):
 
@@ -85,7 +99,6 @@ enabled by an administrator. The extension installer backs up the previous copy.
 Development checks (isolated from the live hotspot):
 
 ```bash
-python3 -B -m unittest -v test_hotspot.py
 python3 -B -m unittest discover -s tests -v
 node tests/ui-state.mjs
 dbus-run-session -- python3 -B tests/private_bus.py
