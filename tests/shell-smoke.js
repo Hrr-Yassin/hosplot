@@ -74,8 +74,20 @@ export async function run() {
     if (!object._indicator.icon.get_style()?.includes('#33d17a'))
         throw new Error('Active panel color missing');
     object._indicator.toggle.emit('clicked', 1);
+    while (object._busy)
+        await Scripting.sleep(20);
+    await refresh();
+    if (object._indicator.toggle.checked || object._indicator.toggle.menu.isOpen)
+        throw new Error('Clicking the hotspot tile did not stop sharing without opening the submenu');
+    object._indicator.toggle.emit('clicked', 1);
+    while (object._busy)
+        await Scripting.sleep(20);
+    await refresh();
+    if (!object._indicator.toggle.checked || object._indicator.toggle.menu.isOpen)
+        throw new Error('Clicking the hotspot tile did not start sharing without opening the submenu');
+    object._indicator.toggle._menuButton.emit('clicked', 1);
     if (!object._indicator.toggle.menu.isOpen)
-        throw new Error('Clicking the hotspot tile did not open the QR submenu');
+        throw new Error('Clicking the arrow did not open the QR submenu');
     if (!object._indicator.toggle.checked)
         throw new Error('Opening the QR submenu stopped the hotspot');
     policy('AllowManagement', '(b)', false);

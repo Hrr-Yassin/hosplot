@@ -68,7 +68,7 @@ class HotspotToggle extends QuickSettings.QuickMenuToggle {
             }
         });
         this.menu.addAction('Hotspot Settings', () => extension.showPreferences());
-        this.connect('clicked', () => this.menu.open());
+        this.connect('clicked', () => extension.setEnabled(!this._enabled));
     }
 });
 

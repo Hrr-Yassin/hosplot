@@ -47,9 +47,10 @@ Unit tests simulate NetworkManager, regulatory restrictions, activation failure,
 Check your version with `gnome-shell --version`. Shell 50 and 51 are declared
 supported; Shell 49 has not been verified.
 
-Clicking the existing hotspot tile in Quick Settings opens its submenu, with
-Start/Stop Hotspot controls for active local sessions without repeated administrator
-prompts. The submenu shows a compact, scannable QR code
+Clicking the left side of the hotspot tile in Quick Settings starts or stops
+sharing for active local sessions without repeated administrator prompts. Clicking
+the right arrow opens its submenu, which also includes Start/Stop Hotspot controls.
+The submenu shows a compact, scannable QR code
 below “Share your Wi-Fi connection”, without administrator authorization. Starting the hotspot keeps
 Settings closed. The checked tile uses GNOME's accent, switches its icon,
 and stays checked while the service is enabled, including degraded/error and
