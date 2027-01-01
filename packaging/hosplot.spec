@@ -7,7 +7,7 @@ Release:        1%{?dist}
 Summary:        Share a Wi-Fi connection as a hotspot with a single adapter
 
 License:        GPL-3.0-or-later
-URL:            https://github.com/Hrr-Yassin/fedora-hosplot
+URL:            https://github.com/Hrr-Yassin/hosplot
 Source0:        %{name}-%{version}.tar.gz
 
 BuildArch:      noarch

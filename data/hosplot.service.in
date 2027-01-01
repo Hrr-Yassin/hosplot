@@ -1,6 +1,6 @@
 [Unit]
 Description=Hosplot Wi-Fi hotspot
-Documentation=https://github.com/Hrr-Yassin/fedora-hosplot
+Documentation=https://github.com/Hrr-Yassin/hosplot
 After=NetworkManager.service
 Wants=NetworkManager.service hosplot-control.service
 Conflicts=fedora-mobile-hotspot.service

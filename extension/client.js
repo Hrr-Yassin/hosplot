@@ -4,7 +4,7 @@ import GLib from 'gi://GLib';
 
 export const NAME = 'io.github.hrr_yassin.Hosplot';
 export const PATH = '/io/github/hrr_yassin/Hosplot';
-export const SETUP_URL = 'https://github.com/Hrr-Yassin/fedora-hosplot#installation';
+export const SETUP_URL = 'https://github.com/Hrr-Yassin/hosplot#installation';
 
 // Methods answering with JSON. The others return nothing.
 const QUERIES = ['GetStatus', 'GetDevices', 'GetConnectionQR'];

@@ -1,6 +1,6 @@
 [Unit]
 Description=Hosplot desktop controller
-Documentation=https://github.com/Hrr-Yassin/fedora-hosplot
+Documentation=https://github.com/Hrr-Yassin/hosplot
 After=NetworkManager.service
 
 [Service]

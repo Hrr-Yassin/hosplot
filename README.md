@@ -40,8 +40,8 @@ under *valid interface combinations* must contain both `managed` and `AP` and al
 ```bash
 sudo dnf install make iw iproute iproute-tc NetworkManager nftables hostapd dnsmasq polkit \
     python3-dbus python3-gobject python3-qrcode
-git clone https://github.com/Hrr-Yassin/fedora-hosplot.git
-cd fedora-hosplot
+git clone https://github.com/Hrr-Yassin/hosplot.git
+cd hosplot
 sudo bash install.sh
 bash install-extension.sh
 ```

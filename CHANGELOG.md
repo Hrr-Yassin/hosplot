@@ -59,7 +59,7 @@ see [Installation](docs/INSTALLATION.md#upgrading-from-fedora-mobile-hotspot).
 
 ## Previous — device dashboard and persistent policies
 
-- Create `feature/device-dashboard-policies` from clean `e6dda45` after reviewing
+- Create `feature/device-dashboard-policies` from clean `e10dcbc` after reviewing
   the complete project and five existing commits; preserve existing work.
 - Split Polkit read/power/manage actions. Active local sessions switch power
   without prompts; configuration and device management use `auth_admin_keep`.

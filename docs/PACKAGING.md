@@ -28,7 +28,7 @@ public; otherwise upload the result of `make srpm`.
 
 1. Sign in to <https://copr.fedorainfracloud.org> with a Fedora account and create a project named
    `hosplot` with the Fedora releases you want to support. GNOME 50 or later is needed for the extension.
-2. Add a package with the source type *SCM*: clone URL `https://github.com/Hrr-Yassin/fedora-hosplot.git`,
+2. Add a package with the source type *SCM*: clone URL `https://github.com/Hrr-Yassin/hosplot.git`,
    subdirectory empty, spec file `packaging/hosplot.spec`, build method **make srpm**.
 3. Start a build. Optionally enable automatic rebuilds with the GitHub webhook that COPR displays.
 

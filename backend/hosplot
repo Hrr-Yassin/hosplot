@@ -702,7 +702,7 @@ def foreign_firewall_notes():
         notes.append("ufw is active and may block the hotspot: allow DHCP/DNS on the hotspot interface and routed traffic.")
     if "policy drop" in sh(["nft", "list", "chain", "ip", "filter", "FORWARD"])[1]:
         notes.append("Another program (usually Docker) drops forwarded traffic by default and may block guests: "
-                     "see https://github.com/Hrr-Yassin/fedora-hosplot/blob/main/docs/TROUBLESHOOTING.md.")
+                     "see https://github.com/Hrr-Yassin/hosplot/blob/main/docs/TROUBLESHOOTING.md.")
     return notes
 
 
