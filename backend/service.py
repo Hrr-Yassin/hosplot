@@ -1,19 +1,22 @@
-#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """System D-Bus API. Authenticate unique bus senders before dispatching work."""
 from concurrent.futures import ThreadPoolExecutor
 import dbus
 import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
-from control import Controller, ControlError
+from control import Controller, load_engine
 from devices import Devices
+from errors import ControlError
 import json
 import logging
 import threading
 import traceback
 
-NAME = 'org.fedoraproject.MobileHotspot1'
-PATH = '/org/fedoraproject/MobileHotspot1'
+NAME = 'io.github.hrr_yassin.Hosplot'
+PATH = '/io/github/hrr_yassin/Hosplot'
+READS = ('read', 'share')
+INTERACTIVE = ('manage', 'share')  # Polkit may ask the user to authenticate
 
 
 class Service(dbus.service.Object):
@@ -43,7 +46,7 @@ class Service(dbus.service.Object):
             threading.Event().wait(2)
 
     def dispatch(self, sender, action, work, reply, error):
-        counter = 'read_pending' if action == 'read' else 'pending'
+        counter = 'read_pending' if action in READS else 'pending'
         if getattr(self, counter) >= 8:
             error(dbus.exceptions.DBusException('Hotspot controller is busy.', name=NAME + '.Busy'))
             return
@@ -55,7 +58,7 @@ class Service(dbus.service.Object):
             if not result[0]:
                 fail('Authorization denied or cancelled.')
                 return
-            future = (self.read_pool if action == 'read' else self.pool).submit(work)
+            future = (self.read_pool if action in READS else self.pool).submit(work)
             def finished(future):
                 def deliver():
                     try:
@@ -76,8 +79,8 @@ class Service(dbus.service.Object):
             future.add_done_callback(finished)
         self.authority.CheckAuthorization(
             ('system-bus-name', {'name': dbus.String(sender, variant_level=1)}),
-            'org.fedoraproject.mobile-hotspot.' + action, {},
-            dbus.UInt32(1 if action == 'manage' else 0), '',
+            'io.github.hrr-yassin.hosplot.' + action, {},
+            dbus.UInt32(1 if action in INTERACTIVE else 0), '',
             reply_handler=authorized, error_handler=lambda _exc: fail('Authorization service unavailable.'),
             timeout=120)
 
@@ -89,7 +92,8 @@ class Service(dbus.service.Object):
     @dbus.service.method(NAME, in_signature='', out_signature='s',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
     def GetConnectionQR(self, sender, reply, error):
-        self.dispatch(sender, 'read', self.controller.connection_qr, reply, error)
+        # Reveals the Wi-Fi password, so an ordinary status permission is not enough.
+        self.dispatch(sender, 'share', self.controller.connection_qr, reply, error)
 
     @dbus.service.method(NAME, in_signature='b', out_signature='',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
@@ -148,5 +152,10 @@ class Service(dbus.service.Object):
 
 if __name__ == '__main__':
     DBusGMainLoop(set_as_default=True)
+    try:
+        # Before anything reads them: import former settings and create a unique Wi-Fi password.
+        load_engine().ensure_config()
+    except Exception as exc:
+        logging.error('Configuration needs attention (%s). Run: sudo hosplot doctor', type(exc).__name__)
     service = Service(dbus.SystemBus())
     GLib.MainLoop().run()

@@ -8,7 +8,7 @@ Gio.resources_register(Gio.Resource.load('/usr/share/gnome-shell/org.gnome.Shell
 Gtk.init();
 Adw.init();
 const {default: Preferences} = await import('../extension/prefs.js');
-const preferences = new Preferences({uuid: 'mobile-hotspot@fedora-mobile-hotspot.local',
+const preferences = new Preferences({uuid: 'hosplot@hrr-yassin.github.io',
     path: GLib.get_current_dir() + '/extension',
     dir: Gio.File.new_for_path(GLib.get_current_dir() + '/extension')});
 const window = new Adw.PreferencesWindow();
@@ -45,7 +45,7 @@ function find(type, title) {
 }
 await until(() => widgets().some(w => w instanceof Adw.ExpanderRow && w.title.startsWith('Test phone')),
     'Device dashboard did not load');
-const power = find(Adw.SwitchRow, 'Mobile Hotspot');
+const power = find(Adw.SwitchRow, 'Share this Wi-Fi connection');
 await until(() => power.sensitive, 'Power control unavailable');
 power.active = true;
 await until(async () => (await call('GetStatus')).service === 'active' && power.sensitive,
@@ -63,20 +63,26 @@ await until(async () => (await call('GetStatus')).ssid === 'GUI test' && save.se
     'Save button did not configure backend');
 if (password.text !== '')
     throw new Error('Password not cleared after save');
+const share = find(Adw.ActionRow, 'Wi-Fi QR code');
+share.activatable_widget.emit('clicked');
+await until(() => share.subtitle === 'Password: test-password', 'QR code did not appear');
+share.activatable_widget.emit('clicked');
+if (share.subtitle.includes('test-password'))
+    throw new Error('Password still visible after hiding the QR code');
 const row = widgets().find(w => w instanceof Adw.ExpanderRow);
 row.expanded = true;
 const blocked = find(Adw.SwitchRow, 'Block this MAC address');
 blocked.active = true;
 find(Adw.EntryRow, 'Upload limit (kbit/s, 0 = unlimited)').text = '64';
 find(Adw.EntryRow, 'Download limit (kbit/s, 0 = unlimited)').text = '128';
-find(Adw.EntryRow, 'Combined quota (bytes, 0 = unlimited)').text = '4096';
+find(Adw.EntryRow, 'Combined quota (MB, 0 = unlimited)').text = '1.5';
 find(Adw.ComboRow, 'When quota is reached').selected = 1;
 const apply = find(Gtk.Button, 'Apply policy');
 apply.emit('clicked');
 await until(async () => {
     const p = (await call('GetDevices')).devices[0].policy;
     return p.blocked && p.upload_kbps === 64 && p.download_kbps === 128 &&
-        p.quota_bytes === 4096 && p.quota_action === 'disconnect' && apply.is_sensitive();
+        p.quota_bytes === 1500000 && p.quota_action === 'disconnect' && apply.is_sensitive();
 }, 'Apply policy controls did not reach backend');
 blocked.active = false;
 apply.emit('clicked');

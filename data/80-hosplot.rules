@@ -1,0 +1,2 @@
+# Keep NetworkManager away from the access point interface created by Hosplot.
+SUBSYSTEM=="net", KERNEL=="hotspot0", ENV{NM_UNMANAGED}="1"

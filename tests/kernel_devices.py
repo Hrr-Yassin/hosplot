@@ -36,7 +36,7 @@ def main():
         command('ip', 'link', 'set', iface, 'up')
     mac = '02:11:22:33:44:55'
     with tempfile.TemporaryDirectory() as directory:
-        engine = load_engine(ROOT / 'fedora-mobile-hotspot')
+        engine = load_engine(ROOT / 'backend/hosplot')
         devices = Devices(Controller(engine), Path(directory) / 'devices.json')
         record = devices.record(mac)
         upload = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)

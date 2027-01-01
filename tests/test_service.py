@@ -6,18 +6,18 @@ from concurrent.futures import ThreadPoolExecutor
 import threading
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
 from service import Service
-from control import ControlError
+from errors import ControlError
 
 MAC = '02:11:22:33:44:55'
 
 class DeviceServiceTests(unittest.TestCase):
-    def test_connection_qr_uses_active_session_read_authorization(self):
+    def test_connection_qr_needs_more_than_the_status_permission(self):
         api = object.__new__(Service)
         api.controller = Mock()
         api.dispatch = Mock()
         reply, error = Mock(), Mock()
         api.GetConnectionQR(':1.42', reply, error)
-        api.dispatch.assert_called_once_with(':1.42', 'read',
+        api.dispatch.assert_called_once_with(':1.42', 'share',
                                              api.controller.connection_qr, reply, error)
 
     def test_reads_complete_while_mutation_is_blocked(self):

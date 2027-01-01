@@ -7,18 +7,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-from control import Controller, ControlError, load_engine
+from control import Controller, load_engine
+from errors import ControlError, ServiceQueryError
 
 
 class ControlTests(unittest.TestCase):
     def setUp(self):
-        self.engine = load_engine(Path(__file__).resolve().parents[1] / 'fedora-mobile-hotspot')
+        self.engine = load_engine(Path(__file__).resolve().parents[1] / 'backend/hosplot')
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.engine.CONF = Path(self.tmp.name) / 'hotspot.conf'
-        # load_config's default argument was bound on import.
-        original = self.engine.load_config
-        self.engine.load_config = lambda: original(self.engine.CONF)
         self.control = Controller(self.engine)
         self.state = patch.object(self.control, 'service_state', return_value='inactive').start()
         self.addCleanup(patch.stopall)
@@ -35,7 +33,7 @@ class ControlTests(unittest.TestCase):
             r'WIFI:T:WPA;S:Cafe\;Wi\:Fi;P:test\;pass\:123;;')
         self.assertEqual(result['matrix'], [[True, False], [False, True]])
         self.assertEqual(result['ssid'], 'Cafe;Wi:Fi')
-        self.assertNotIn('passphrase', result)
+        self.assertEqual(result['password'], 'test;pass:123')
         self.assertEqual(self.engine.CONF.read_text(), original)
 
     def test_preserves_comments_unknown_settings_and_secret(self):
@@ -100,11 +98,12 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(args[args.index('-s') + 1], str(self.engine.RUN / 'hostapd'))
 
     def test_atomic_failure_preserves_existing_file(self):
-        self.engine.CONF.write_text('[hotspot]\nssid = Original\n')
-        with patch('control.os.replace', side_effect=OSError('disk failure')):
+        original = '[hotspot]\nssid = Original\npassphrase = original-secret\n'
+        self.engine.CONF.write_text(original)
+        with patch.object(self.engine.os, 'replace', side_effect=OSError('disk failure')):
             with self.assertRaises(OSError):
                 self.control.configure('New', 'password123')
-        self.assertEqual(self.engine.CONF.read_text(), '[hotspot]\nssid = Original\n')
+        self.assertEqual(self.engine.CONF.read_text(), original)
         self.assertEqual(list(Path(self.tmp.name).iterdir()), [self.engine.CONF])
 
     def test_symlink_refused(self):
@@ -114,6 +113,33 @@ class ControlTests(unittest.TestCase):
         with self.assertRaises(ControlError):
             self.control.configure('New', '')
         self.assertIn('Original', target.read_text())
+
+    def test_blank_password_without_existing_one_generates_it(self):
+        self.control.configure('New', '')
+        self.assertGreaterEqual(len(self.engine.load_config()['passphrase']), 16)
+
+    def test_qr_refuses_an_unset_password(self):
+        with patch.dict(sys.modules, {'qrcode': __import__('unittest.mock').mock.Mock()}):
+            with self.assertRaisesRegex(ControlError, 'password'):
+                self.control.connection_qr()
+
+    def test_known_reasons_are_explained_and_unknown_ones_ignored(self):
+        for service, phase in (('active', 'waiting-upstream'), ('failed', 'stopped')):
+            self.state.return_value = service
+            with patch.object(self.engine, 'read_state', return_value={'phase': phase, 'reason': 'forbidden-channel'}):
+                self.assertIn('2.4 GHz', json.loads(self.control.status())['error'])
+        self.state.return_value = 'active'
+        with patch.object(self.engine, 'read_state', return_value={'phase': 'running', 'reason': 'SECRET'}), \
+             patch.object(self.control, 'command', return_value=(0, '')):
+            self.assertEqual(json.loads(self.control.status())['error'], '')
+
+    def test_slow_systemd_is_retried_once_then_reported_as_unanswered(self):
+        patch.stopall()
+        slow = subprocess.TimeoutExpired('systemctl', 3)
+        with patch.object(self.control, 'command', side_effect=[slow, (0, 'active\n')]):
+            self.assertEqual(self.control.service_state(), 'active')
+        with patch.object(self.control, 'command', side_effect=slow), self.assertRaises(ServiceQueryError):
+            self.control.service_state()
 
     def test_restart_reloads_saved_configuration(self):
         self.control.configure('Saved network', 'new-password123')

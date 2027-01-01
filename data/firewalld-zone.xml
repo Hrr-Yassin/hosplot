@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone>
+  <short>Hosplot</short>
+  <description>Guests of the Hosplot Wi-Fi hotspot. They may only use DHCP and DNS on this computer.</description>
+  <service name="dhcp"/>
+  <service name="dns"/>
+</zone>

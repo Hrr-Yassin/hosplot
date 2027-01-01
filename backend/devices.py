@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """MAC scoped accounting and policy enforcement on the dedicated AP interface."""
 import copy
 from contextlib import contextmanager
@@ -10,9 +11,11 @@ import re
 import tempfile
 import threading
 import time
+from errors import ServiceQueryError
 
 MAC = re.compile(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}')
-TABLE = 'fmh_devices'
+TABLE = 'hosplot_devices'
+QUERY_FAILURES = 3  # unanswered systemd queries tolerated before failing closed
 DEFAULT = dict(blocked=False, upload_kbps=0, download_kbps=0, quota_bytes=0,
                quota_action='block')
 
@@ -49,7 +52,7 @@ def policy_value(value):
 
 
 class Devices:
-    def __init__(self, controller, path=Path('/var/lib/fedora-mobile-hotspot/devices.json'), clock=time.monotonic):
+    def __init__(self, controller, path=Path('/var/lib/hosplot/devices.json'), clock=time.monotonic):
         self.controller, self.path, self.clock = controller, path, clock
         self.lock = threading.RLock()
         self.cache_lock = threading.Lock()
@@ -67,6 +70,7 @@ class Devices:
         self.acl = {}
         self.acl_refresh = 0
         self.load_error = False
+        self.query_failures = 0
         try:
             self.load()
         except (ValueError, KeyError, TypeError, OSError):
@@ -255,9 +259,15 @@ class Devices:
             try:
                 self._tick()
                 self.error = ''
-            except Exception:
+                self.query_failures = 0
+            except Exception as exc:
                 self.available = False
                 self.error = 'Device monitoring or enforcement failed. Check the controller journal and networking dependencies.'
+                # Policies already in the kernel stay enforced while systemd is merely slow to answer.
+                unanswered = isinstance(exc, ServiceQueryError)
+                self.query_failures = self.query_failures + 1 if unanswered else 0
+                if unanswered and self.query_failures < QUERY_FAILURES:
+                    raise
                 # A failed enforcement pass must not leave a supposedly protected AP running.
                 if any(r['policy'] != DEFAULT for r in self.records.values()):
                     self.controller.command(['systemctl', 'stop', self.controller.engine.UNIT], timeout=90)

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policy target="ACCEPT">
+  <short>Hosplot Internet sharing</short>
+  <description>Forwards hotspot guests to the Internet. The hosplot nftables table additionally blocks private networks.</description>
+  <ingress-zone name="hosplot"/>
+  <egress-zone name="ANY"/>
+  <masquerade/>
+</policy>

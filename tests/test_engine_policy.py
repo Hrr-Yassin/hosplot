@@ -11,9 +11,9 @@ class EnginePolicyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.engine = load_engine(Path(__file__).resolve().parents[1] / 'fedora-mobile-hotspot')
+        self.engine = load_engine(Path(__file__).resolve().parents[1] / 'backend/hosplot')
         self.engine.RUN = Path(self.tmp.name)
-        self.hotspot = self.engine.Hotspot(dict(self.engine.DEFAULTS, country='MA'),
+        self.hotspot = self.engine.Hotspot(dict(self.engine.DEFAULTS, country='MA', passphrase='test-password'),
             dict(sta='wlan0', phy=0, link=dict(freq=2412)))
 
     def test_preparation_failure_never_starts_hostapd(self):

@@ -1,55 +1,37 @@
 #!/usr/bin/env bash
+# Install Hosplot from source under /usr/local. Prefer the RPM package on Fedora.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-if [[ $EUID -ne 0 ]]; then
-    echo 'Run: sudo bash install.sh' >&2
+[[ $EUID -eq 0 ]] || { echo 'Run: sudo bash install.sh' >&2; exit 1; }
+if rpm -q hosplot >/dev/null 2>&1; then
+    echo 'The hosplot RPM is installed. Update it with dnf, or remove it first.' >&2
     exit 1
 fi
-python3 -B -m unittest discover -s tests -p 'test_hotspot.py' -q
-for tool in iw ip nmcli hostapd hostapd_cli dnsmasq; do
-    if ! command -v "$tool" >/dev/null; then
-        echo 'Install dependencies: sudo dnf install iw iproute NetworkManager hostapd dnsmasq nftables' >&2
+for tool in make iw ip tc nmcli nft hostapd hostapd_cli dnsmasq; do
+    command -v "$tool" >/dev/null || {
+        echo "Missing: $tool. Install the dependencies first:" >&2
+        echo '  sudo dnf install make iw iproute iproute-tc NetworkManager nftables hostapd dnsmasq polkit python3-dbus python3-gobject python3-qrcode' >&2
         exit 1
-    fi
+    }
 done
-if systemctl is-active --quiet fedora-mobile-hotspot.service; then
-    echo 'Stop the current hotspot before upgrading: sudo fedora-mobile-hotspot stop' >&2
+python3 -c 'import dbus, qrcode; from gi.repository import GLib' || {
+    echo 'Missing Python modules: sudo dnf install python3-dbus python3-gobject python3-qrcode' >&2
+    exit 1
+}
+if systemctl is-active --quiet hosplot.service; then
+    echo 'Turn off the hotspot before updating: sudo hosplot stop' >&2
     exit 1
 fi
-for target in /usr/local/sbin/fedora-mobile-hotspot /usr/local/bin/fedora-mobile-hotspot; do
-    if [[ -e "$target" ]]; then cp -a -- "$target" "$target.previous"; fi
-    install -o root -g root -m 0755 fedora-mobile-hotspot "$target"
-done
-install -d -m 0755 /etc/udev/rules.d
-cat > /etc/udev/rules.d/80-fedora-mobile-hotspot.rules <<'EOF'
-SUBSYSTEM=="net", KERNEL=="hotspot0", ENV{NM_UNMANAGED}="1"
-EOF
-if [[ -e /etc/systemd/system/fedora-mobile-hotspot.service ]]; then
-    cp -a /etc/systemd/system/fedora-mobile-hotspot.service /etc/systemd/system/fedora-mobile-hotspot.service.previous
-fi
-cat > /etc/systemd/system/fedora-mobile-hotspot.service <<'EOF'
-[Unit]
-Description=Fedora Mobile Hotspot (Wi-Fi sharing)
-After=NetworkManager.service
-Wants=NetworkManager.service
-
-[Service]
-Type=simple
-ExecStart=/usr/local/sbin/fedora-mobile-hotspot run
-ExecStopPost=/usr/local/sbin/fedora-mobile-hotspot cleanup
-RuntimeDirectory=fedora-mobile-hotspot
-RuntimeDirectoryMode=0755
-RuntimeDirectoryPreserve=yes
-Restart=on-failure
-RestartSec=5
-RestartPreventExitStatus=2
-TimeoutStopSec=75
-KillMode=mixed
-
-[Install]
-WantedBy=multi-user.target
-EOF
+make --no-print-directory install PREFIX=/usr/local
 udevadm control --reload-rules
 systemctl daemon-reload
-/usr/local/sbin/fedora-mobile-hotspot install-firewall
-printf '%s\n' 'Installed. Start: sudo fedora-mobile-hotspot start' 'A 2.4 GHz fallback briefly reconnects Wi-Fi; stop restores the original profile.'
+if systemctl is-active --quiet firewalld; then firewall-cmd --reload >/dev/null; fi
+systemctl enable hosplot-control.service
+systemctl restart hosplot-control.service
+printf '%s\n' '' 'Hosplot is installed.' \
+    '  Check this computer:   sudo hosplot doctor' \
+    '  Show the Wi-Fi key:    sudo hosplot credentials' \
+    '  GNOME extension:       bash install-extension.sh   (as your own user, without sudo)'
+if [[ -e /etc/systemd/system/fedora-mobile-hotspot.service ]]; then
+    printf '%s\n' '  Former version found:  sudo bash scripts/remove-legacy.sh'
+fi

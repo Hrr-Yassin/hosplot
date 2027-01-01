@@ -1,0 +1,23 @@
+[Unit]
+Description=Hosplot desktop controller
+Documentation=https://github.com/Hrr-Yassin/fedora-hosplot
+After=NetworkManager.service
+
+[Service]
+Type=dbus
+BusName=io.github.hrr_yassin.Hosplot
+ExecStart=/usr/bin/python3 -B @PKGLIBDIR@/service.py
+User=root
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+Restart=on-failure
+RestartSec=3
+StateDirectory=hosplot
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

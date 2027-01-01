@@ -1,17 +1,25 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
-export const NAME = 'org.fedoraproject.MobileHotspot1';
-export const PATH = '/org/fedoraproject/MobileHotspot1';
+export const NAME = 'io.github.hrr_yassin.Hosplot';
+export const PATH = '/io/github/hrr_yassin/Hosplot';
+export const SETUP_URL = 'https://github.com/Hrr-Yassin/fedora-hosplot#installation';
+
+// Methods answering with JSON. The others return nothing.
+const QUERIES = ['GetStatus', 'GetDevices', 'GetConnectionQR'];
+// Everything else can wait for the user to authenticate, or for Wi-Fi to reconnect.
+const QUICK = ['GetStatus', 'GetDevices'];
 
 export function call(method, parameters = null, cancellable = null) {
+    const query = QUERIES.includes(method);
     return new Promise((resolve, reject) => {
         Gio.DBus.system.call(NAME, PATH, NAME, method, parameters,
-            ['GetStatus', 'GetDevices', 'GetConnectionQR'].includes(method) ? new GLib.VariantType('(s)') : null,
-            Gio.DBusCallFlags.NONE, ['GetStatus', 'GetDevices'].includes(method) ? 10000 : 180000, cancellable, (connection, result) => {
+            query ? new GLib.VariantType('(s)') : null, Gio.DBusCallFlags.NONE,
+            QUICK.includes(method) ? 10000 : 180000, cancellable, (connection, result) => {
                 try {
                     const value = connection.call_finish(result).deepUnpack();
-                    resolve(['GetStatus', 'GetDevices', 'GetConnectionQR'].includes(method) ? JSON.parse(value[0]) : null);
+                    resolve(query ? JSON.parse(value[0]) : null);
                 } catch (error) {
                     reject(error);
                 }
@@ -19,21 +27,27 @@ export function call(method, parameters = null, cancellable = null) {
     });
 }
 
+/** Whether the system service is absent, as opposed to failing. */
+export function isMissing(error) {
+    return Boolean(error.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
+        error.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER));
+}
+
+/** A message that is safe to display, or null when the request was cancelled. */
 export function errorMessage(error) {
     if (error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED))
         return null;
+    if (isMissing(error))
+        return 'The Hosplot service is not installed.';
     const remote = Gio.DBusError.get_remote_error(error);
     if (remote === `${NAME}.Busy`)
-        return 'The hotspot controller is busy. Try again shortly.';
-    if (error.matches?.(Gio.DBusError, Gio.DBusError.SERVICE_UNKNOWN) ||
-        error.matches?.(Gio.DBusError, Gio.DBusError.NAME_HAS_NO_OWNER))
-        return 'Hotspot controller unavailable. Install or restart fedora-mobile-hotspot-control.service.';
+        return 'The hotspot is busy. Try again shortly.';
     if (error.message?.includes('Authorization denied or cancelled.'))
-        return 'Authorization denied or cancelled. Use an active local session; device and network edits require an administrator.';
+        return 'Authentication was cancelled or denied.';
     if (remote === `${NAME}.Failed`) {
         Gio.DBusError.strip_remote_error(error);
         return error.message;
     }
-    // Never display raw transport errors, which may contain method arguments.
-    return 'Operation failed or authorization was cancelled. Check that the desktop controller is installed. For hotspot failures, run sudo fedora-mobile-hotspot doctor.';
+    // Raw transport errors may contain method arguments, so never display them.
+    return 'Operation failed. Check the Hosplot service journal.';
 }

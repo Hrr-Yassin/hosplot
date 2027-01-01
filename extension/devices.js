@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Adw from 'gi://Adw';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
@@ -13,7 +14,9 @@ export function deviceDashboard(window, page, operate, cancellable) {
     const rows = new Map();
     const fields = [['upload_kbps', 'Upload limit (kbit/s, 0 = unlimited)'],
         ['download_kbps', 'Download limit (kbit/s, 0 = unlimited)'],
-        ['quota_bytes', 'Combined quota (bytes, 0 = unlimited)']];
+        ['quota_bytes', 'Combined quota (MB, 0 = unlimited)']];
+    // Quotas are stored in bytes and edited in megabytes.
+    const shown = (key, value) => String(key === 'quota_bytes' ? value / 1e6 : value);
     function add(device) {
         let dirty = false;
         let syncing = false;
@@ -25,7 +28,7 @@ export function deviceDashboard(window, page, operate, cancellable) {
         row.add_row(blocked);
         const inputs = {};
         for (const [key, title] of fields) {
-            inputs[key] = new Adw.EntryRow({title, text: String(device.policy[key])});
+            inputs[key] = new Adw.EntryRow({title, text: shown(key, device.policy[key])});
             row.add_row(inputs[key]);
         }
         const action = new Adw.ComboRow({title: 'When quota is reached',
@@ -43,13 +46,14 @@ export function deviceDashboard(window, page, operate, cancellable) {
             ['Apply policy', 'SetDevicePolicy', () => {
                 const policy = {blocked: blocked.active, quota_action: action.selected === 0 ? 'block' : 'disconnect'};
                 for (const [key] of fields) {
-                    const text = inputs[key].text;
-                    if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)) ||
-                        Number(text) > (key === 'quota_bytes' ? 1e15 : 10000000)) {
-                        window.add_toast(new Adw.Toast({title: 'Use whole numbers: limits 0–10,000,000 kbit/s; quota 0–1,000,000,000,000,000 bytes.'}));
+                    const quota = key === 'quota_bytes';
+                    const text = inputs[key].text.trim().replace(',', '.');
+                    const value = quota ? Math.round(Number(text) * 1e6) : Number(text);
+                    if (!(quota ? /^\d+(\.\d+)?$/ : /^\d+$/).test(text) || value > (quota ? 1e15 : 1e7)) {
+                        window.add_toast(new Adw.Toast({title: 'Use 0–10,000,000 kbit/s for limits and 0–1,000,000,000 MB for the quota.'}));
                         return null;
                     }
-                    policy[key] = Number(text);
+                    policy[key] = value;
                 }
                 return new GLib.Variant('(ss)', [device.mac, JSON.stringify(policy)]);
             }],
@@ -85,7 +89,7 @@ export function deviceDashboard(window, page, operate, cancellable) {
             blocked.active = policy.blocked;
             action.selected = policy.quota_action === 'block' ? 0 : 1;
             for (const [key] of fields)
-                inputs[key].text = String(policy[key]);
+                inputs[key].text = shown(key, policy[key]);
             syncing = false;
         }});
     }

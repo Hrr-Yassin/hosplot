@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=io.github.hrr_yassin.Hosplot
+Exec=/usr/bin/python3 -B @PKGLIBDIR@/service.py
+User=root
+SystemdService=hosplot-control.service

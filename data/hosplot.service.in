@@ -1,0 +1,25 @@
+[Unit]
+Description=Hosplot Wi-Fi hotspot
+Documentation=https://github.com/Hrr-Yassin/fedora-hosplot
+After=NetworkManager.service
+Wants=NetworkManager.service hosplot-control.service
+Conflicts=fedora-mobile-hotspot.service
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/hosplot run
+ExecStopPost=@BINDIR@/hosplot cleanup
+RuntimeDirectory=hosplot
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+TimeoutStopSec=75
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

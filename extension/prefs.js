@@ -1,10 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
-import {call, errorMessage} from './client.js';
-import {viewState} from './state.js';
+import {call, errorMessage, isMissing, SETUP_URL} from './client.js';
+import {drawQR, viewState} from './state.js';
 import {deviceDashboard} from './devices.js';
 
 export default class HotspotPreferences extends ExtensionPreferences {
@@ -13,10 +14,13 @@ export default class HotspotPreferences extends ExtensionPreferences {
         const page = new Adw.PreferencesPage({title: 'Network', icon_name: 'network-wireless-hotspot-symbolic'});
         const controls = new Adw.PreferencesPage({title: 'Controls', icon_name: 'preferences-system-symbolic'});
         const status = new Adw.PreferencesGroup({title: 'Hotspot'});
-        const power = new Adw.SwitchRow({title: 'Mobile Hotspot', sensitive: false});
+        const power = new Adw.SwitchRow({title: 'Share this Wi-Fi connection', sensitive: false});
         const info = new Adw.ActionRow({title: 'Status', subtitle: 'Checking…'});
         const spinner = new Gtk.Spinner({spinning: true, visible: true, valign: Gtk.Align.CENTER});
         info.add_suffix(spinner);
+        const guide = new Gtk.Button({label: 'Setup Guide', visible: false, valign: Gtk.Align.CENTER});
+        guide.connect('clicked', () => new Gtk.UriLauncher({uri: SETUP_URL}).launch(window, null, null));
+        info.add_suffix(guide);
         status.add(power);
         status.add(info);
         controls.add(status);
@@ -31,7 +35,8 @@ export default class HotspotPreferences extends ExtensionPreferences {
         settings.set_header_suffix(save);
         page.add(settings);
         const sharing = new Adw.PreferencesGroup({title: 'Share with a QR code'});
-        const shareRow = new Adw.ActionRow({title: 'Wi-Fi QR code', subtitle: 'Scan with your phone to join.'});
+        const shareHint = 'Scan with your phone to join. Showing it requires your password.';
+        const shareRow = new Adw.ActionRow({title: 'Wi-Fi QR code', subtitle: shareHint, use_markup: false});
         shareRow.add_prefix(new Gtk.Image({icon_name: 'camera-photo-symbolic'}));
         const qr = new Gtk.DrawingArea({content_width: 192, content_height: 192, margin_top: 12,
             halign: Gtk.Align.CENTER, visible: false,
@@ -41,19 +46,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
         let qrSSID = null;
         let qrRevision = 0;
         qr.set_draw_func((_area, cr, width, height) => {
-            cr.setSourceRGB(1, 1, 1);
-            cr.paint();
-            if (!matrix)
-                return;
-            const cell = Math.floor(Math.min(width, height) / matrix.length);
-            const left = Math.floor((width - cell * matrix.length) / 2);
-            const top = Math.floor((height - cell * matrix.length) / 2);
-            cr.setSourceRGB(0, 0, 0);
-            matrix.forEach((row, y) => row.forEach((dark, x) => {
-                if (dark)
-                    cr.rectangle(left + x * cell, top + y * cell, cell, cell);
-            }));
-            cr.fill();
+            drawQR(cr, width, height, matrix);
         });
         const revealQR = new Gtk.Button({label: 'Show', valign: Gtk.Align.CENTER});
         shareRow.add_suffix(revealQR);
@@ -71,11 +64,14 @@ export default class HotspotPreferences extends ExtensionPreferences {
         let active = true;
         let enabled = false;
         let refreshPending = false;
+        let failed = false;
         const hideQR = () => {
             qrRevision++;
             matrix = null;
             qrSSID = null;
             qr.visible = false;
+            shareRow.subtitle = shareHint;
+            shareRow.subtitle_selectable = false;
             revealQR.label = 'Show';
         };
         const loadQR = async () => {
@@ -92,6 +88,8 @@ export default class HotspotPreferences extends ExtensionPreferences {
                 qrSSID = result.ssid;
                 qr.visible = true;
                 qr.queue_draw();
+                shareRow.subtitle = `Password: ${result.password}`;
+                shareRow.subtitle_selectable = true;
                 revealQR.label = 'Hide';
             } catch (error) {
                 const message = errorMessage(error);
@@ -124,6 +122,8 @@ export default class HotspotPreferences extends ExtensionPreferences {
                     return;
                 updating = true;
                 const view = viewState(state);
+                failed = false;
+                guide.visible = false;
                 enabled = view.enabled;
                 if (qrSSID !== null && qrSSID !== state.ssid)
                     hideQR();
@@ -149,14 +149,19 @@ export default class HotspotPreferences extends ExtensionPreferences {
                     await dashboard.refresh();
                 } catch (error) {
                     if (active) {
-                        console.warn(`Device refresh failed: ${error.stack ?? error.name}`);
+                        console.warn(`Device refresh failed: ${error}`);
                         dashboard.showUnavailable();
                     }
                 }
             } catch (error) {
                 if (active) {
-                    console.warn(`Status refresh failed: ${error.stack ?? error.name}`);
-                    info.subtitle = 'Controller unavailable. Check the desktop controller installation.';
+                    if (!failed)
+                        console.warn(`Status refresh failed: ${error}`);
+                    failed = true;
+                    guide.visible = isMissing(error);
+                    info.subtitle = isMissing(error)
+                        ? 'The Hosplot service is not installed.'
+                        : 'The Hosplot service is not responding.';
                     power.sensitive = false;
                     save.sensitive = false;
                     ssid.sensitive = false;
@@ -234,6 +239,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
             active = false;
             matrix = null;
             qr.set_draw_func(null);
+            shareRow.subtitle = shareHint;
             cancellable.cancel();
             password.text = '';
             GLib.source_remove(timer);

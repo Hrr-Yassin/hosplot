@@ -1,7 +1,7 @@
 {
-  "uuid": "mobile-hotspot@fedora-mobile-hotspot.local",
-  "name": "Fedora Mobile Hotspot",
-  "description": "Control the existing Fedora Mobile Hotspot service from Quick Settings.",
-  "shell-version": ["50", "51"],
-  "version": 1
+  "uuid": "hosplot@hrr-yassin.github.io",
+  "name": "Hosplot",
+  "description": "Share the Wi-Fi network you are connected to as a hotspot, using a single Wi-Fi adapter.\n\n* Turn sharing on and off from Quick Settings\n* Connect phones with a QR code\n* See connected devices, and limit or block them\n\nRequires the separate Hosplot system service. See the project page for installation instructions and supported hardware.",
+  "url": "https://github.com/Hrr-Yassin/fedora-hosplot",
+  "shell-version": ["50", "51"]
 }

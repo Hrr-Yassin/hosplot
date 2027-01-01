@@ -22,10 +22,10 @@ class Policy(dbus.service.Object):
     @dbus.service.method('org.freedesktop.PolicyKit1.Authority',
                          in_signature='(sa{sv})sa{ss}us', out_signature='(bba{ss})')
     def CheckAuthorization(self, subject, action, details, flags, cancellation):
-        if not str(action).startswith('org.fedoraproject.mobile-hotspot.'):
+        if not str(action).startswith('io.github.hrr-yassin.hosplot.'):
             return (False, False, {})
         assert subject[0] == 'system-bus-name' and str(subject[1]['name']).startswith(':')
-        assert bool(flags) == action.endswith('manage')
+        assert bool(flags) == action.endswith(('manage', 'share'))
         return (self.allowed or action.endswith('read'), False, {})
 
     @dbus.service.method('org.example.TestPolicy', in_signature='s', out_signature='')
@@ -109,7 +109,7 @@ else:
         try:
             proxy = dbus.Interface(bus.get_object(service.NAME, service.PATH), service.NAME)
             assert json.loads(proxy.GetStatus(timeout=5))['ssid'] == 'Test'
-            for method, args in [('SetEnabled', (True,)), ('Configure', ('Name', 'test-password')),
+            for method, args in [('GetConnectionQR', ()), ('SetEnabled', (True,)), ('Configure', ('Name', 'test-password')),
                                  ('SetDevicePolicy', ('02:11:22:33:44:55', '{}')),
                                  ('DisconnectDevice', ('02:11:22:33:44:55',)),
                                  ('ResetDeviceUsage', ('02:11:22:33:44:55',))]:
@@ -124,6 +124,7 @@ else:
                 '/org/freedesktop/PolicyKit1/Authority'), 'org.example.TestPolicy')
             policy.AllowManagement(True)
             assert json.loads(proxy.GetDevices(timeout=5))['available']
+            assert json.loads(proxy.GetConnectionQR(timeout=5))['password'] == 'test-password'
             proxy.SetDevicePolicy('02:11:22:33:44:55', '{}', timeout=5)
             proxy.DisconnectDevice('02:11:22:33:44:55', timeout=5)
             proxy.ResetDeviceUsage('02:11:22:33:44:55', timeout=5)

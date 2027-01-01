@@ -1,17 +1,20 @@
 #!/usr/bin/python3
 # -*- coding: utf-8 -*-
-"""fedora-mobile-hotspot : Simultaneous STA + AP on ONE Wi-Fi radio (nl80211 / mac80211).
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""hosplot : Simultaneous STA + AP on ONE Wi-Fi radio (nl80211 / mac80211).
 
 Architecture : NetworkManager = STA (upstream), hostapd = AP on a dedicated VIF,
 dnsmasq = DHCP/DNS, firewalld (zone+policy) or nftables = NAT, systemd = orchestration.
 """
 import argparse
 import configparser
+import fcntl
 import getpass
 import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -23,18 +26,35 @@ import time
 import uuid
 from pathlib import Path
 
-VERSION = "1.0.0"
-CONF = Path("/etc/fedora-mobile-hotspot.conf")
-RUN = Path("/run/fedora-mobile-hotspot")
+VERSION = "2.0.0"
+CONF = Path("/etc/hosplot.conf")
+RUN = Path("/run/hosplot")
 STATE = RUN / "state.json"
-UNIT = "fedora-mobile-hotspot.service"
-FW_ZONE, FW_POLICY, NFT_TABLE = "fmh", "fmh-out", "fmh"
-UDEV_RULE = Path("/etc/udev/rules.d/80-fedora-mobile-hotspot.rules")
-DEFAULT_PASSPHRASE = "FedoraHotspot123"
+CONFIG_LOCK = Path("/run/hosplot.lock")
+UNIT = "hosplot.service"
+FW_ZONE, FW_POLICY, NFT_TABLE = "hosplot", "hosplot-out", "hosplot"
+UDEV_RULES = tuple(Path(d, "udev/rules.d/80-hosplot.rules") for d in ("/etc", "/usr/local/lib", "/usr/lib"))
+# Applies saved device policies before hostapd starts. Resolves to PREFIX/lib/hosplot for PREFIX/bin/hosplot.
+POLICY_HELPER = Path(__file__).resolve().parent.parent / "lib/hosplot/prepare.py"
+
+# Releases before 2.0 were called fedora-mobile-hotspot; their settings are imported once.
+LEGACY_UNIT = "fedora-mobile-hotspot.service"
+LEGACY_CONF = Path("/etc/fedora-mobile-hotspot.conf")
+LEGACY_DEVICES = Path("/var/lib/fedora-mobile-hotspot/devices.json")
+DEVICES = Path("/var/lib/hosplot/devices.json")
+# Shipped publicly as the default by those releases, so it protects nothing: always replaced.
+LEGACY_PASSPHRASE = "FedoraHotspot123"
+
+# Everything guests must not reach unless allow_lan = yes: the home network, VPNs, containers.
+PRIVATE_NETWORKS = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+                    "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4")
+
+START_TIMEOUT = 75  # seconds; includes an optional reconnection to 2.4 GHz
+RESCUE_DELAY, RESCUE_DELAY_MAX = 30, 600  # seconds between attempts to leave a forbidden channel
 
 DEFAULTS = {
-    "ssid": "Fedora-Hotspot",
-    "passphrase": DEFAULT_PASSPHRASE,
+    "ssid": "Hosplot",
+    "passphrase": "",            # empty = a random one is generated on first use
     "security": "wpa2",          # wpa2 | wpa3-transition
     "country": "auto",           # auto = read from `iw reg get`
     "ap_iface": "hotspot0",
@@ -45,18 +65,21 @@ DEFAULTS = {
     "max_clients": "8",
     "grace_seconds": "15",       # tolerance before releasing the channel if upstream drops
     "poll_seconds": "2",
-    "auto_fallback": "yes",
+    "auto_fallback": "yes",      # leave channels where this adapter may not host an AP
+    "allow_lan": "no",           # yes = guests may also reach private networks
 }
 
 
 class HotspotError(Exception):
-    def __init__(self, msg, hint=""):
+    """`reason` is a stable identifier that is safe to hand to desktop clients."""
+
+    def __init__(self, msg, hint="", reason=""):
         super().__init__(msg)
-        self.msg, self.hint = msg, hint
+        self.msg, self.hint, self.reason = msg, hint, reason
 
 
 def log(msg):
-    print(f"[fmh] {msg}", file=sys.stderr, flush=True)
+    print(f"[hosplot] {msg}", file=sys.stderr, flush=True)
 
 
 def sh(cmd, timeout=15, input=None):
@@ -70,14 +93,17 @@ def sh(cmd, timeout=15, input=None):
 
 
 # ----------------------------------------------------------------------------- config
-def validate(c):
+def validate(c, allow_unset=False):
     ssid = c.get("ssid", "")
     if not 1 <= len(ssid.encode()) <= 32:
         raise HotspotError("Invalid SSID: 1 to 32 bytes required.")
     if "\n" in ssid or "\r" in ssid:
         raise HotspotError("Invalid SSID: newlines are not allowed.")
     p = c["passphrase"]
-    if not 8 <= len(p) <= 63 or not all(32 <= ord(ch) < 127 for ch in p):
+    if p == LEGACY_PASSPHRASE:
+        raise HotspotError("This WPA key was a public default. Choose another one.")
+    if not (allow_unset and not p) and (
+            not 8 <= len(p) <= 63 or not all(32 <= ord(ch) < 127 for ch in p)):
         raise HotspotError("Invalid WPA key: 8 to 63 printable ASCII characters required.")
     if c["security"] not in ("wpa2", "wpa3-transition"):
         raise HotspotError("security must be 'wpa2' or 'wpa3-transition'.")
@@ -92,18 +118,119 @@ def validate(c):
     for k in ("max_clients", "grace_seconds", "poll_seconds"):
         if not c[k].isdigit() or int(c[k]) < 1:
             raise HotspotError(f"{k} must be a positive integer.")
-    if c.get("auto_fallback", "yes").lower() not in ("yes", "no"):
-        raise HotspotError("auto_fallback must be 'yes' or 'no'.")
+    for k in ("auto_fallback", "allow_lan"):
+        if c[k].lower() not in ("yes", "no"):
+            raise HotspotError(f"{k} must be 'yes' or 'no'.")
+    # These values end up in hostapd, dnsmasq or iw: never let them carry extra directives.
+    if c["country"] != "auto" and not re.fullmatch(r"[A-Za-z]{2}", c["country"]):
+        raise HotspotError("country must be 'auto' or a two-letter code.")
+    if c["ap_mac"] != "auto" and not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", c["ap_mac"]):
+        raise HotspotError("ap_mac must be 'auto' or a MAC address.")
+    if c["dns_servers"] != "auto":
+        try:
+            servers = [ipaddress.ip_address(x.strip()) for x in c["dns_servers"].split(",") if x.strip()]
+        except ValueError:
+            servers = []
+        if not servers:
+            raise HotspotError("dns_servers must be 'auto' or a comma-separated list of IP addresses.")
 
 
-def load_config(path=CONF):
+def load_config(path=None):
     cp = configparser.ConfigParser(interpolation=None)
     cp.read_dict({"hotspot": DEFAULTS})
-    if path.exists():
-        cp.read(path)
+    cp.read(path or CONF)  # silently skips files that are missing or unreadable by this user
     c = dict(cp["hotspot"])
-    validate(c)
+    if c["passphrase"] == LEGACY_PASSPHRASE:
+        c["passphrase"] = ""
+    validate(c, allow_unset=True)
     return c
+
+
+def generate_passphrase():
+    """About 79 bits, without characters that are easily confused when typed on a phone."""
+    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(4))
+
+
+def write_private(path, text):
+    """Atomic replacement that is never readable by other users, not even briefly."""
+    fd, temporary = tempfile.mkstemp(prefix=".hosplot-", dir=path.parent)  # created with mode 0600
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def edit_config(text, values):
+    """Set keys of [hotspot], preserving comments, unknown keys and other sections."""
+    result, found, inside, seen = [], set(), False, False
+
+    def append_missing():
+        for key, value in values.items():
+            if key not in found:
+                result.append(f"{key} = {value}\n")
+                found.add(key)
+
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("["):
+            if inside:
+                append_missing()
+            inside = line.strip() == "[hotspot]"
+            seen |= inside
+        match = re.match(r"\s*([^#;\s:=]+)\s*[:=]", line) if inside else None
+        if match and match[1].lower() in values:
+            key = match[1].lower()
+            result.append(f"{key} = {values[key]}\n")
+            found.add(key)
+        else:
+            result.append(line if line.endswith("\n") else line + "\n")
+    if not seen:
+        result.append("[hotspot]\n")
+    append_missing()
+    return "".join(result)
+
+
+def save_config(values, source=None):
+    # Refuse unexpected links rather than following them as root.
+    if CONF.is_symlink():
+        raise HotspotError("Configuration symlinks are not supported.")
+    source = source or CONF
+    text = edit_config(source.read_text() if source.exists() else "[hotspot]\n", values)
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(text)
+    # ConfigParser trims surrounding whitespace; reject edits that would silently change a value.
+    if any(parser["hotspot"][key] != value for key, value in values.items()):
+        raise HotspotError("Network properties cannot begin or end with whitespace in this configuration format.")
+    validate(dict(DEFAULTS, **dict(parser["hotspot"])))
+    write_private(CONF, text)
+
+
+def ensure_config():
+    """Import settings from the former project name and guarantee a unique WPA key. Needs root."""
+    with CONFIG_LOCK.open("a") as lock:  # the engine and the controller may start together
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _ensure_config()
+
+
+def _ensure_config():
+    if not DEVICES.exists() and LEGACY_DEVICES.is_file():
+        DEVICES.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        write_private(DEVICES, LEGACY_DEVICES.read_text())
+        log(f"Device policies imported from {LEGACY_DEVICES}.")
+    source = CONF if CONF.exists() or not LEGACY_CONF.is_file() else LEGACY_CONF
+    values = {} if load_config(source)["passphrase"] else {"passphrase": generate_passphrase()}
+    if values or source != CONF:
+        save_config(values, source)
+        if source != CONF:
+            log(f"Settings imported from {source}.")
+        if values:
+            log("A random WPA key was generated. Show it with: sudo hosplot credentials")
+    return load_config()
 
 
 def net_of(c):
@@ -269,22 +396,21 @@ def find_sta(cfg):
     else:
         names = [n for n, d in devs.items() if d["type"] == "managed" and n != cfg["ap_iface"]]
     if not names:
-        raise HotspotError("No managed Wi-Fi interface detected.", "Check `iw dev` and rfkill.")
+        raise HotspotError("No managed Wi-Fi interface detected.", "Check `iw dev` and rfkill.", "no-wifi")
     for n in names:
         link = sta_link(n)
         if link:
             return n, devs[n]["phy"], link
     raise HotspotError(f"{names[0]} is not connected to Wi-Fi: no upstream channel to follow.",
-                       "Connect to Wi-Fi first (nmcli device wifi connect ...), then retry.")
+                       "Connect to Wi-Fi first (nmcli device wifi connect ...), then retry.", "no-upstream")
 
 
 # ----------------------------------------------------------------------------- hostapd
 def hostapd_conf(cfg, freq, country, ctrl_dir):
+    validate(cfg)
     ch, band = freq_to_chan(freq), band_of(freq)
     if band == "6":
         raise HotspotError("Upstream is 6 GHz: unsupported by this tool.")
-    if "\n" in cfg["ssid"] or "\r" in cfg["ssid"]:
-        raise HotspotError("Invalid SSID: newline injection is not allowed.")
     ssid = cfg["ssid"]
     hex_ssid = ssid.encode().hex()
     L = [f"interface={cfg['ap_iface']}", "driver=nl80211", f"ctrl_interface={ctrl_dir}", "ctrl_interface_group=0",
@@ -318,7 +444,7 @@ HOSTAPD_DIAG = [
     (r"Address already in use|Failed to bind",
      "A control socket or port is already in use.", "Is another hostapd running? `pgrep -a hostapd`."),
     (r"Line \d+:|Configuration file.*failed|invalid",
-     "hostapd configuration error.", "See /run/fedora-mobile-hotspot/hostapd.log."),
+     "hostapd configuration error.", "See /run/hosplot/hostapd.log."),
 ]
 
 
@@ -326,7 +452,7 @@ def hostapd_diagnose(tail):
     for rx, msg, hint in HOSTAPD_DIAG:
         if re.search(rx, tail, re.I):
             return msg, hint
-    return "hostapd could not initialize the interface.", "See /run/fedora-mobile-hotspot/hostapd.log."
+    return "hostapd could not initialize the interface.", "See /run/hosplot/hostapd.log."
 
 
 # ----------------------------------------------------------------------------- state / processes
@@ -347,23 +473,33 @@ def write_state(**kw):
 
 
 def ap_allowed(freq, flags_by_freq):
-    valid = set(range(2412, 2473, 5)) | set(range(5180, 5321, 20)) | set(range(5500, 5701, 20))
+    valid = (set(range(2412, 2473, 5)) | set(range(5180, 5321, 20)) | set(range(5500, 5721, 20))
+             | set(range(5745, 5826, 20)))
     if freq not in valid or freq not in flags_by_freq:
         return False
     flags = flags_by_freq[freq]
     return not ({"disabled", "radar", "no-ir"} & flags) if flags else True
 
 
-def compatible_upstream(cfg, sta, phy, link):
-    if cfg.get("auto_fallback", "yes").lower() not in ("yes", "no"):
-        raise HotspotError("auto_fallback must be 'yes' or 'no'.")
+def compatible_upstream(cfg, sta, phy, link, abort=lambda: False):
+    """Return a link whose channel may host an AP, reconnecting to 2.4 GHz if necessary."""
+    def checkpoint():
+        if abort():
+            raise HotspotError("Stop requested while changing the upstream channel.")
+
     freq = link.get("freq")
     if freq is None:
         return link
     if ap_allowed(freq, parse_freq_flags(phy_text(phy))):
         return link
-    if cfg.get("auto_fallback", "yes") == "no":
-        raise HotspotError(f"Upstream channel {freq} MHz cannot host an AP when auto_fallback is disabled.")
+    if cfg["auto_fallback"].lower() == "no":
+        raise HotspotError(f"Upstream channel {freq} MHz cannot host an AP and auto_fallback is disabled.",
+                           "Connect to a 2.4 GHz network or set auto_fallback = yes.", "forbidden-channel")
+    # A profile left by an earlier fallback would otherwise be leaked, or cloned in turn.
+    restore_profile()
+    if read_state().get("fallback"):
+        raise HotspotError("The previous temporary Wi-Fi profile could not be removed.")
+    checkpoint()
     original = active_uuid(sta)
     if not original:
         raise HotspotError("Unable to read the active upstream profile UUID.")
@@ -391,9 +527,12 @@ def compatible_upstream(cfg, sta, phy, link):
                 and name == ssid and 2400 < frequency < 2500 and ap_allowed(frequency, flags)):
             candidates.append((signal, bssid, frequency))
     if not candidates:
-        raise HotspotError("No allowed 2.4 GHz access point with the active profile's SSID was found.")
+        raise HotspotError(f"This adapter cannot host an AP on {freq} MHz, and no allowed 2.4 GHz access point "
+                           f"with the active profile's SSID was found.",
+                           "Connect to a 2.4 GHz network.", "forbidden-channel")
+    checkpoint()
     _, bssid, frequency = max(candidates)
-    temporary_name = "fmh-fallback-" + str(uuid.uuid4())
+    temporary_name = "hosplot-fallback-" + str(uuid.uuid4())
     rc, _, _ = sh(["nmcli", "connection", "clone", "--temporary", "uuid", original, temporary_name], timeout=15)
     if rc:
         raise HotspotError("Could not clone the upstream NetworkManager profile for fallback.")
@@ -405,10 +544,13 @@ def compatible_upstream(cfg, sta, phy, link):
     write_state(fallback={"sta": sta, "original": original, "temporary": temp_uuid})
     rc, _, _ = sh(["nmcli", "connection", "modify", "uuid", temp_uuid,
                     "802-11-wireless.channel", str(freq_to_chan(frequency)),
-                    "802-11-wireless.band", "bg", "802-11-wireless.bssid", bssid], timeout=15)
+                    "802-11-wireless.band", "bg", "802-11-wireless.bssid", bssid,
+                    # After a dropout, prefer this profile over the one that roams to 5 GHz.
+                    "connection.autoconnect-priority", "999"], timeout=15)
     if rc:
         restore_profile()
         raise HotspotError("Failed to configure fallback temporary profile.")
+    checkpoint()
     rc, _, _ = sh(["nmcli", "connection", "up", "uuid", temp_uuid], timeout=30)
     if rc:
         restore_profile()
@@ -477,7 +619,8 @@ def restore_profile():
         if rc:
             return
     rc, _, _ = sh(["nmcli", "connection", "delete", "uuid", state["temporary"]], timeout=15)
-    if not rc:
+    # Exit status 10: NetworkManager already forgot the in-memory profile, e.g. after its restart.
+    if rc in (0, 10):
         write_state(fallback={})
 
 
@@ -505,27 +648,62 @@ def kill_pid(pid, expect):
         pass
 
 
-def nft_apply(cfg):
+def nft_rules(cfg, masquerade):
+    """Guest isolation. A drop here is final, whatever other firewalls accept later."""
     net, gw, _, _ = net_of(cfg)
     ap = cfg["ap_iface"]
-    rules = f"""
-add table inet {NFT_TABLE}
-flush table inet {NFT_TABLE}
-table inet {NFT_TABLE} {{
-  chain forward {{
-    type filter hook forward priority -10; policy accept;
-    iifname "{ap}" accept
-    oifname "{ap}" ct state established,related accept
-  }}
+    lan = "" if cfg["allow_lan"].lower() == "yes" else (
+        f'iifname "{ap}" ip daddr {{ {", ".join(PRIVATE_NETWORKS)} }} reject with icmpx type admin-prohibited')
+    nat = f"""
   chain postrouting {{
     type nat hook postrouting priority srcnat; policy accept;
     ip saddr {net} oifname != "{ap}" masquerade
+  }}""" if masquerade else ""
+    return f"""
+add table inet {NFT_TABLE}
+delete table inet {NFT_TABLE}
+table inet {NFT_TABLE} {{
+  chain input {{
+    type filter hook input priority -10; policy accept;
+    iifname != "{ap}" accept
+    meta nfproto ipv6 drop
+    ct state established,related accept
+    udp dport 67 accept
+    ip daddr {gw} udp dport 53 accept
+    ip daddr {gw} tcp dport 53 accept
+    ip daddr {gw} icmp type echo-request limit rate 20/second accept
+    drop
   }}
+  chain forward {{
+    type filter hook forward priority -10; policy accept;
+    iifname "{ap}" meta nfproto ipv6 drop
+    oifname "{ap}" meta nfproto ipv6 drop
+    iifname "{ap}" ip saddr != {net} drop
+    {lan}
+    iifname "{ap}" accept
+    oifname "{ap}" ct state established,related accept
+    oifname "{ap}" drop
+  }}{nat}
 }}
 """
-    rc, _, err = sh(["nft", "-f", "-"], input=rules)
+
+
+def nft_apply(cfg, masquerade):
+    rc, _, err = sh(["nft", "-f", "-"], input=nft_rules(cfg, masquerade))
     if rc:
-        raise HotspotError(f"nftables rejected the NAT configuration : {err.strip()}")
+        raise HotspotError(f"nftables rejected the hotspot firewall: {err.strip()}",
+                           "Is nftables installed?", "firewall")
+
+
+def foreign_firewall_notes():
+    """Other firewalls may still drop what Hosplot accepts; nftables has no way to override them."""
+    notes = []
+    if sh(["systemctl", "is-active", "ufw"])[1].strip() == "active":
+        notes.append("ufw is active and may block the hotspot: allow DHCP/DNS on the hotspot interface and routed traffic.")
+    if "policy drop" in sh(["nft", "list", "chain", "ip", "filter", "FORWARD"])[1]:
+        notes.append("Another program (usually Docker) drops forwarded traffic by default and may block guests: "
+                     "see https://github.com/Hrr-Yassin/fedora-hosplot/blob/main/docs/TROUBLESHOOTING.md.")
+    return notes
 
 
 def fw_backend():
@@ -544,19 +722,19 @@ def fw_objects_present():
 
 def fw_up(cfg):
     be = fw_backend()
+    if be:
+        nft_apply(cfg, masquerade=be == "nftables")
     if be == "firewalld":
         zone_ok, pol_ok = fw_objects_present()
         if not (zone_ok and pol_ok):
-            raise HotspotError("firewalld is active but the 'fmh' zone/policy is missing: hotspot traffic would be blocked.",
-                               "Run: sudo fedora-mobile-hotspot install-firewall")
+            raise HotspotError("firewalld is active but the 'hosplot' zone/policy is missing: hotspot traffic would be blocked.",
+                               "Run: sudo hosplot install-firewall", "firewall")
         rc, _, err = sh(["firewall-cmd", "--zone", FW_ZONE, "--change-interface", cfg["ap_iface"]])
         if rc:
             raise HotspotError(f"firewalld: cannot assign {cfg['ap_iface']} to zone {FW_ZONE} : {err.strip()}")
-    elif be == "nftables":
-        nft_apply(cfg)
-    else:
+    elif not be:
         raise HotspotError("Neither firewalld nor nft is available: cannot configure NAT.",
-                           "sudo dnf install nftables")
+                           "sudo dnf install nftables", "firewall")
     return be
 
 
@@ -594,9 +772,10 @@ def need_root():
 
 
 def need_tools():
-    for t in ("iw", "ip", "hostapd", "hostapd_cli", "dnsmasq"):
+    for t in ("iw", "ip", "nmcli", "nft", "hostapd", "hostapd_cli", "dnsmasq"):
         if not shutil.which(t):
-            raise HotspotError(f"Missing tool : {t}", "sudo dnf install iw hostapd dnsmasq iproute")
+            raise HotspotError(f"Missing tool : {t}",
+                               "sudo dnf install iw iproute NetworkManager nftables hostapd dnsmasq", "missing-tool")
 
 
 def dfs_error(freq, ssid):
@@ -613,11 +792,14 @@ def preflight(cfg):
     sta, phy, link = find_sta(cfg)
     text = phy_text(phy)
     if "AP" not in parse_modes(text):
-        raise HotspotError(f"The driver for {sta} does not support AP mode.")
+        raise HotspotError(f"The driver for {sta} does not support AP mode.", reason="unsupported-adapter")
     combo = find_sta_ap_combo(parse_combos(text))
     if not combo:
         raise HotspotError("STA+AP unsupported by the driver: no { managed } + { AP } combination advertised.",
-                           "See `iw phy phyN info`, section 'valid interface combinations'.")
+                           "See `iw phy phyN info`, section 'valid interface combinations'.", "unsupported-adapter")
+    if sh(["systemctl", "is-active", LEGACY_UNIT])[1].strip() == "active":
+        raise HotspotError("The former fedora-mobile-hotspot service is still running.",
+                           f"sudo systemctl disable --now {LEGACY_UNIT}", "conflict")
     link = compatible_upstream(cfg, sta, phy, link)
     subnet = choose_subnet(cfg)
     freq, notes = link["freq"], []
@@ -627,29 +809,32 @@ def preflight(cfg):
                  f"the AP will use the same channel.")
     if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active":
         raise HotspotError("System hostapd.service is active and would conflict.",
-                           "sudo systemctl disable --now hostapd")
+                           "sudo systemctl disable --now hostapd", "conflict")
     net, gw, _, _ = net_of({**cfg, "subnet": subnet})
     rc, out, _ = sh(["ip", "-4", "-o", "addr", "show", "dev", sta])
     for m in re.finditer(r"inet (\S+)", out):
         if ipaddress.ip_interface(m.group(1)).ip in net:
             raise HotspotError(f"Hotspot subnet {net} overlaps the address of {sta} ({m.group(1)}).",
-                               "Change `subnet` in /etc/fedora-mobile-hotspot.conf.")
-    if not UDEV_RULE.exists():
-        notes.append("NM_UNMANAGED udev rule missing: NetworkManager could reclaim the VIF (rerun install.sh).")
+                               "Change `subnet` in /etc/hosplot.conf.", "conflict")
+    notes += foreign_firewall_notes()
+    if not any(rule.exists() for rule in UDEV_RULES):
+        notes.append("NM_UNMANAGED udev rule missing: NetworkManager could reclaim the VIF (reinstall Hosplot).")
     return {"sta": sta, "phy": phy, "link": link, "combo": combo, "notes": notes, "subnet": subnet}
 
 
 # ----------------------------------------------------------------------------- orchestrator
 class Hotspot:
     def __init__(self, cfg, plan):
+        # The subnet actually chosen: firewall rules and DHCP must agree on it.
+        cfg = {**cfg, "subnet": plan.get("subnet", cfg["subnet"])}
         self.cfg, self.plan = cfg, plan
         self.ap, self.sta, self.phy = cfg["ap_iface"], plan["sta"], plan["phy"]
-        subnet = plan.get("subnet", cfg["subnet"])
-        self.net, self.gw, self.dhcp_a, self.dhcp_b = net_of({**cfg, "subnet": subnet})
+        self.net, self.gw, self.dhcp_a, self.dhcp_b = net_of(cfg)
         self.ctrl = RUN / "hostapd"
         self.hostapd = self.dnsmasq = None
         self.freq = plan.get("link", {}).get("freq")
         self.stopping = False
+        self.rescue_at, self.rescue_delay, self.rescue_ssid = 0, RESCUE_DELAY, None
         self.country = (cfg["country"].upper() if cfg["country"] != "auto" else regdom(self.phy))
 
     def pids(self):
@@ -682,7 +867,7 @@ class Hotspot:
             if d.get("type") != "AP":
                 raise HotspotError(
                     f"VIF {self.ap} reverted to '{d.get('type')}' mode: NetworkManager currently controls this interface.",
-                    "Check the NM_UNMANAGED udev rule (install.sh) and `nmcli device status`.")
+                    "Check the NM_UNMANAGED udev rule and `nmcli device status`.")
         log(f"VIF {self.ap} created (type AP) on phy{self.phy}, STA = {self.sta}.")
 
     # -- AP
@@ -700,17 +885,15 @@ class Hotspot:
         log(f"Starting AP '{self.cfg['ssid']}' on channel {freq_to_chan(freq)} ({freq} MHz).")
         self.ctrl.mkdir(parents=True, exist_ok=True)
         conf = RUN / "hostapd.conf"
-        policy_helper = Path('/usr/local/lib/fedora-mobile-hotspot/prepare.py')
         configuration = hostapd_conf(self.cfg, freq, self.country, self.ctrl)
-        if policy_helper.exists():
+        if POLICY_HELPER.exists():
             write_state(phase="starting")
-            rc, _, _ = sh(['/usr/bin/python3', '-B', str(policy_helper)], timeout=90)
+            rc, _, _ = sh(['/usr/bin/python3', '-B', str(POLICY_HELPER)], timeout=90)
             if rc:
                 raise HotspotError('Device policy preparation failed; refusing unprotected AP startup.',
                                    'Inspect the controller installation and networking dependencies.')
             configuration += f"deny_mac_file={RUN}/device-deny\nap_isolate=1\n"
-        conf.write_text(configuration)
-        conf.chmod(0o600)
+        write_private(conf, configuration)
         with open(RUN / "hostapd.log", "w") as logf:
             self.hostapd = subprocess.Popen(["hostapd", str(conf)], stdout=logf, stderr=subprocess.STDOUT)
         self.pids()
@@ -732,7 +915,7 @@ class Hotspot:
         self.freq = freq
         ready = self.dnsmasq is not None and self.dnsmasq.poll() is None
         write_state(phase="running" if ready else "starting", freq=freq,
-                    channel=freq_to_chan(freq), subnet=str(self.net), error="", hint="")
+                    channel=freq_to_chan(freq), subnet=str(self.net), error="", hint="", reason="")
         log("AP active.")
 
     @staticmethod
@@ -771,6 +954,35 @@ class Hotspot:
         self.stop_ap()
         self.start_ap(freq)
 
+    def channel_allowed(self, freq):
+        # Read again each time: regulatory rules change with the location and the nearby networks.
+        return ap_allowed(freq, parse_freq_flags(phy_text(self.phy)))
+
+    def rescue_upstream(self, link):
+        """The upstream roamed to a channel where an AP is forbidden: bring it back to 2.4 GHz.
+
+        Returns the new link, or None when the hotspot has to wait. Waiting is not fatal, and the
+        growing delay avoids interrupting the laptop's own connection again and again.
+        """
+        now = time.monotonic()
+        if link["ssid"] != self.rescue_ssid:  # another network deserves an immediate attempt
+            self.rescue_ssid, self.rescue_at, self.rescue_delay = link["ssid"], 0, RESCUE_DELAY
+        if now < self.rescue_at:
+            return None
+        log(f"An AP is not allowed on channel {freq_to_chan(link['freq'])} ({link['freq']} MHz): "
+            f"looking for the same network on 2.4 GHz.")
+        try:
+            rescued = compatible_upstream(self.cfg, self.sta, self.phy, link, lambda: self.stopping)
+        except HotspotError as e:
+            self.rescue_at = time.monotonic() + self.rescue_delay
+            log(f"{e.msg} Next attempt in {self.rescue_delay}s.")
+            self.rescue_delay = min(self.rescue_delay * 2, RESCUE_DELAY_MAX)
+            write_state(phase="waiting-upstream", error=e.msg, hint=e.hint, reason="forbidden-channel")
+            return None
+        self.rescue_at, self.rescue_delay = 0, RESCUE_DELAY
+        log(f"Upstream moved to channel {freq_to_chan(rescued['freq'])} ({rescued['freq']} MHz).")
+        return rescued
+
     # -- DNS/DHCP
     def start_dns(self):
         c = self.cfg
@@ -793,7 +1005,7 @@ class Hotspot:
         if self.dnsmasq.poll() is not None:
             self.dnsmasq = None
             raise HotspotError("dnsmasq could not start (DHCP/DNS).",
-                               "Port 53/67 already in use on 10.42.0.1? (hotspot NetworkManager active?) `ss -lunp | grep -E ':53|:67'`")
+                               f"Port 53/67 already in use on {self.gw}? (hotspot NetworkManager active?) `ss -lunp | grep -E ':53|:67'`")
 
     # -- lifecycle
     def setup_system(self):
@@ -805,7 +1017,7 @@ class Hotspot:
         log(f"IPv4 forwarding enabled, NAT/firewall via {be}.")
 
     def run(self):
-        write_state(phase="starting", sta=self.sta, ap=self.ap, ssid=self.cfg["ssid"], error="", hint="",
+        write_state(phase="starting", sta=self.sta, ap=self.ap, ssid=self.cfg["ssid"], error="", hint="", reason="",
                     started=int(time.time()), subnet=str(self.net))
         for n in self.plan["notes"]:
             log(n)
@@ -813,11 +1025,8 @@ class Hotspot:
         self.setup_system()
         self.start_ap(self.plan["link"]["freq"])
         self.start_dns()
-        write_state(phase="running", freq=self.freq, channel=freq_to_chan(self.freq), error="", hint="")
+        write_state(phase="running", freq=self.freq, channel=freq_to_chan(self.freq), error="", hint="", reason="")
         self.loop()
-
-    def _gateway_for_subnet(self):
-        return str(ipaddress.ip_network(self.net).network_address + 1)
 
     def loop(self):
         grace, poll = int(self.cfg["grace_seconds"]), int(self.cfg["poll_seconds"])
@@ -843,7 +1052,7 @@ class Hotspot:
                 try:
                     self.start_dns()
                     if self.hostapd:
-                        write_state(phase="running", error="", hint="")
+                        write_state(phase="running", error="", hint="", reason="")
                 except HotspotError as e:
                     log(e.msg)
             link = sta_link(self.sta)
@@ -859,14 +1068,24 @@ class Hotspot:
                 continue
             lost = None
             write_state(upstream=f"{link['ssid']} ({link['freq']} MHz)")
+            if self.hostapd and link["freq"] != self.freq and not self.channel_allowed(link["freq"]):
+                mismatch += 1
+                if mismatch < 2:
+                    continue
+                self.stop_ap()  # an AP bound to the old channel would prevent scanning and roaming
             if self.hostapd is None:
+                mismatch = 0
+                if not self.channel_allowed(link["freq"]):
+                    link = self.rescue_upstream(link)
+                    if link is None:
+                        continue
                 try:
                     self.start_ap(link["freq"])
                     fails = 0
                 except HotspotError as e:
                     fails += 1
                     log(f"{e.msg} (attempt {fails}/5)")
-                    write_state(phase="degraded", error=e.msg, hint=e.hint)
+                    write_state(phase="degraded", error=e.msg, hint=e.hint, reason=e.reason)
                     if fails >= 5:
                         raise
                 continue
@@ -877,7 +1096,7 @@ class Hotspot:
                         self.follow_channel(link["freq"])
                     except HotspotError as e:
                         log(e.msg)
-                        write_state(phase="degraded", error=e.msg, hint=e.hint)
+                        write_state(phase="degraded", error=e.msg, hint=e.hint, reason=e.reason)
                     mismatch = 0
             else:
                 mismatch = 0
@@ -885,9 +1104,11 @@ class Hotspot:
 
 def cmd_run(cfg):
     try:
+        need_root()
+        cfg = ensure_config()
         plan = preflight(cfg)
     except HotspotError as e:
-        write_state(phase="error", error=e.msg, hint=e.hint)
+        write_state(phase="error", error=e.msg, hint=e.hint, reason=e.reason)
         log(f"ERROR : {e.msg} {e.hint}")
         restore_profile()
         return 2
@@ -898,7 +1119,7 @@ def cmd_run(cfg):
         hs.run()
         return 0
     except HotspotError as e:
-        write_state(phase="error", error=e.msg, hint=e.hint)
+        write_state(phase="error", error=e.msg, hint=e.hint, reason=e.reason)
         log(f"ERROR : {e.msg} {e.hint}")
         return 2
     finally:
@@ -915,23 +1136,21 @@ def is_active():
     return sh(["systemctl", "is-active", UNIT])[1].strip() == "active"
 
 
-def commandfailed(code):
-    return code not in (0, None)
-
-
 def cmd_start(cfg):
     need_root()
     st = read_state()
     if st.get("phase") == "degraded":
         raise HotspotError(st.get("error", "hotspot degraded"), st.get("hint", ""))
     if is_active():
-        print("Already active. `fedora-mobile-hotspot status` for details.")
+        print("Already active. `hosplot status` for details.")
         return 0
+    # Forget the previous run, so that only the new one can report success or failure below.
+    write_state(phase="starting", error="", hint="", reason="")
     rc, _, err = sh(["systemctl", "start", UNIT])
     if rc:
-        raise HotspotError(f"systemctl start failed: {err.strip()}", "See `journalctl -u fedora-mobile-hotspot`.")
+        raise HotspotError(f"systemctl start failed: {err.strip()}", "See `journalctl -u hosplot`.")
     t = time.time()
-    while time.time() - t < 30:
+    while time.time() - t < START_TIMEOUT:
         st = read_state()
         if st.get("phase") == "running":
             print(f"[OK] Hotspot '{st['ssid']}' active on channel {st['channel']} (STA {st['sta']} kept, "
@@ -941,15 +1160,17 @@ def cmd_start(cfg):
             raise HotspotError(st.get("error", "unknown error"), st.get("hint", ""))
         if st.get("phase") == "degraded":
             raise HotspotError(st.get("error", "hotspot degraded"), st.get("hint", ""))
+        if st.get("phase") == "stopped":  # ExecStopPost already ran after a failure
+            raise HotspotError(st.get("error") or "The hotspot stopped while starting.", st.get("hint", ""))
         time.sleep(0.1)
-    raise HotspotError("The hotspot did not reach the 'running' state within 30 s.", "journalctl -u fedora-mobile-hotspot -n 50")
+    raise HotspotError(f"The hotspot did not reach the 'running' state within {START_TIMEOUT} s.", "journalctl -u hosplot -n 50")
 
 
 def cmd_stop(cfg):
     need_root()
-    rc, _, err = sh(["systemctl", "stop", UNIT], timeout=40)
+    rc, _, err = sh(["systemctl", "stop", UNIT], timeout=90)
     if rc:
-        raise HotspotError(f"systemctl stop failed: {err.strip()}", "Check `journalctl -u fedora-mobile-hotspot`.")
+        raise HotspotError(f"systemctl stop failed: {err.strip()}", "Check `journalctl -u hosplot`.")
     cleanup(cfg)
     ap_gone = cfg["ap_iface"] not in iw_devs()
     print("[OK] Hotspot stopped, VIF removed, NAT removed, forwarding restored." if ap_gone
@@ -984,35 +1205,37 @@ def cmd_status(cfg):
 
 def cmd_configure(cfg, args):
     need_root()
-    cur = dict(cfg)
-    if args.ssid or args.passphrase or args.security or args.country:
-        if args.ssid: cur["ssid"] = args.ssid
-        if args.passphrase: cur["passphrase"] = args.passphrase
-        if args.security: cur["security"] = args.security
-        if args.country: cur["country"] = args.country
-    else:
-        cur["ssid"] = input(f"SSID [{cur['ssid']}] : ").strip() or cur["ssid"]
+    cfg = ensure_config()
+    values = {k: getattr(args, k) for k in ("ssid", "security", "country", "allow_lan") if getattr(args, k)}
+    if args.passphrase_stdin:
+        # Never accept the key as an argument: every local user can read the process list.
+        values["passphrase"] = sys.stdin.readline().rstrip("\r\n")
+    elif args.generate_passphrase:
+        values["passphrase"] = generate_passphrase()
+    if not values:
+        for key, label in (("ssid", "SSID"), ("security", "Security wpa2|wpa3-transition"),
+                           ("country", "Country code (auto = read from iw reg)"),
+                           ("allow_lan", "Let guests reach the local network yes|no")):
+            values[key] = input(f"{label} [{cfg[key]}] : ").strip() or cfg[key]
         p = getpass.getpass("WPA key (8-63 characters, empty = unchanged) : ")
-        cur["passphrase"] = p or cur["passphrase"]
-        s = input(f"Security wpa2|wpa3-transition [{cur['security']}] : ").strip()
-        cur["security"] = s or cur["security"]
-        c = input(f"Country code [{cur['country']}] (auto = read from iw reg) : ").strip()
-        cur["country"] = c or cur["country"]
-    validate(cur)
-    cp = configparser.ConfigParser(interpolation=None)
-    cp["hotspot"] = cur
-    fd = os.open(CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write("# Generated by `fedora-mobile-hotspot configure`\n")
-        cp.write(f)
-    print(f"[OK] Configuration written to {CONF}. Restart : fedora-mobile-hotspot stop && fedora-mobile-hotspot start")
+        if p:
+            values["passphrase"] = p
+    save_config(values)
+    print(f"[OK] Configuration written to {CONF}. Restart : sudo hosplot stop && sudo hosplot start")
+    return 0
+
+
+def cmd_credentials(cfg):
+    need_root()
+    cfg = ensure_config()
+    print(f"SSID    : {cfg['ssid']}\nWPA key : {cfg['passphrase']}")
     return 0
 
 
 def cmd_install_firewall(cfg):
     need_root()
     if fw_backend() != "firewalld":
-        print("[INFO] firewalld inactive: nothing to install (nftables will be used).")
+        print("[INFO] firewalld inactive: nothing to install (nftables is used directly).")
         return 0
     zone_ok, pol_ok = fw_objects_present()
     P = ["firewall-cmd", "--permanent"]
@@ -1029,7 +1252,7 @@ def cmd_install_firewall(cfg):
             raise HotspotError(f"firewalld : `{' '.join(s)}` failed : {err.strip()}")
     if steps:
         sh(["firewall-cmd", "--reload"])
-    print("[OK] Zone 'fmh' (dhcp+dns) and policy 'fmh-out' (fmh -> ANY, masquerade) are in place.")
+    print("[OK] Zone 'hosplot' (dhcp+dns) and policy 'hosplot-out' (hosplot -> ANY, masquerade) are in place.")
     return 0
 
 
@@ -1044,7 +1267,7 @@ class Report:
     def bad(self, m, hint=""): self.fail += 1; print(f"[FAIL]  {m}" + (f"\n        -> {hint}" if hint else ""))
 
 
-def dns_query(server, name="fedoraproject.org", timeout=3):
+def dns_query(server, name="example.com", timeout=3):
     q = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
     q += b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0" + struct.pack(">HH", 1, 1)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1105,7 +1328,7 @@ def cmd_doctor(cfg, live=False):
         r.ok(f"STA+AP combination advertised (#channels <= {combo['channels']})")
         r.ok("Shared channel required: AP will follow upstream") if combo["channels"] <= 1 else r.ok("STA and AP can use different channels")
     else:
-        r.bad("STA+AP unsupported by the driver : aucune combinaison { managed } + { AP }")
+        r.bad("STA+AP unsupported by the driver : no { managed } + { AP } combination")
     f = link["freq"]
     r.ok(f"Upstream : '{link['ssid']}' channel {freq_to_chan(f)} ({f} MHz)")
     flags = parse_freq_flags(text).get(f, set())
@@ -1120,11 +1343,11 @@ def cmd_doctor(cfg, live=False):
         r.ok(f"AP allowed on channel {freq_to_chan(f)}")
     c = cfg["country"].upper() if cfg["country"] != "auto" else regdom(phy)
     (r.ok if c else r.warning)(f"Regulatory domain : {c}" if c else "Unknown/world regulatory domain (set `country`)")
-    r.ok("NM_UNMANAGED udev rule installede") if UDEV_RULE.exists() else r.warning("udev rule missing (rerun install.sh)")
+    r.ok("NM_UNMANAGED udev rule installed") if any(rule.exists() for rule in UDEV_RULES) else r.warning("udev rule missing (reinstall Hosplot)")
     (r.bad if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active" else r.ok)(
         "System hostapd.service active (conflict)" if sh(["systemctl", "is-active", "hostapd"])[1].strip() == "active"
         else "System hostapd.service inactive")
-    others = [l for l in sh(["pgrep", "-a", "dnsmasq"])[1].splitlines() if "fedora-mobile-hotspot" not in l]
+    others = [l for l in sh(["pgrep", "-a", "dnsmasq"])[1].splitlines() if "hosplot" not in l]
     (r.warning if others else r.ok)(f"Other dnsmasq running : {others[0]}" if others else "No competing dnsmasq")
     net, gw, _, _ = net_of(cfg)
     overlap = [m.group(1) for m in re.finditer(r"inet (\S+)", sh(["ip", "-4", "-o", "addr", "show"])[1])
@@ -1135,12 +1358,14 @@ def cmd_doctor(cfg, live=False):
     be = fw_backend()
     if be == "firewalld":
         z, p = fw_objects_present()
-        (r.ok if z and p else r.bad)("firewalld : zone+policy 'fmh' present" if z and p
-                                      else "firewalld active but zone/policy 'fmh' missing", "" if z and p else "sudo fedora-mobile-hotspot install-firewall")
+        (r.ok if z and p else r.bad)("firewalld : zone+policy 'hosplot' present" if z and p
+                                      else "firewalld active but zone/policy 'hosplot' missing", "" if z and p else "sudo hosplot install-firewall")
     elif be == "nftables":
         r.ok("nftables available for NAT") if sh(["nft", "list", "tables"])[0] == 0 else r.bad("nft unavailable (root required?)")
     else:
         r.bad("No NAT backend (neither firewalld nor nft)")
+    for note in foreign_firewall_notes():
+        r.warning(note)
     with tempfile.TemporaryDirectory() as d:
         Path(d, "t.conf").write_text(f"interface=lo\nlisten-address=127.0.0.1\nbind-interfaces\ndhcp-range={net[10]},{net[20]},12h\n")
         rc, _, err = sh(["dnsmasq", "--test", f"--conf-file={d}/t.conf"])
@@ -1149,14 +1374,14 @@ def cmd_doctor(cfg, live=False):
     (r.ok if Path(rf).exists() or Path("/etc/resolv.conf").exists() else r.bad)("Upstream resolvers available for DNS")
     ping = sh(["ping", "-c", "1", "-W", "3", "-I", sta, "1.1.1.1"])[0] == 0
     (r.ok if ping else r.bad)(f"Internet via {sta}" if ping else f"No Internet via {sta}")
-    (r.ok if sh(["getent", "hosts", "fedoraproject.org"])[0] == 0 else r.warning)("Local DNS resolution")
+    (r.ok if sh(["getent", "hosts", "example.com"])[0] == 0 else r.warning)("Local DNS resolution")
     if live:
         if os.geteuid() != 0:
             r.bad("--live requires root")
         elif is_active():
             r.info("Hotspot active: skipping --live test")
         else:
-            name = "fmhtest0"
+            name = "hosplottest0"
             sh(["iw", "phy", f"phy{phy}", "interface", "add", name, "type", "__ap"])
             time.sleep(2.5)
             t = iw_devs().get(name, {}).get("type")
@@ -1164,7 +1389,7 @@ def cmd_doctor(cfg, live=False):
                 r.ok("AP VIF created: OK, remains in AP mode (NetworkManager/wpa_supplicant did not reclaim it)")
             elif t:
                 r.bad(f"AP VIF changed to '{t}': reclaimed by NetworkManager/wpa_supplicant",
-                      "For this test, check the udev rule for 'fmhtest0' or use hotspot0 (service interface).")
+                      "For this test, check the udev rule for 'hosplottest0' or use hotspot0 (service interface).")
             else:
                 r.bad("Cannot create AP VIF")
             sh(["iw", "dev", name, "del"])
@@ -1185,7 +1410,7 @@ def cmd_selftest(cfg):
     r = Report()
     st = read_state()
     if st.get("phase") != "running":
-        r.bad("Hotspot is not in the 'running' phase", "sudo fedora-mobile-hotspot start")
+        r.bad("Hotspot is not in the 'running' phase", "sudo hosplot start")
         return finish(r)
     sta, ap = st["sta"], cfg["ap_iface"]
     link = sta_link(sta)
@@ -1197,15 +1422,16 @@ def cmd_selftest(cfg):
                                                       else f"Different frequencies STA={link['freq']} AP={d['freq']}")
     hs = sh(["hostapd_cli", "-p", str(RUN / "hostapd"), "-i", ap, "status"])[1]
     (r.ok if "state=ENABLED" in hs else r.bad)("hostapd : ENABLED" if "state=ENABLED" in hs else "hostapd: not ENABLED")
-    gw = net_of(cfg)[1]
+    gw = net_of({**cfg, "subnet": st.get("subnet", cfg["subnet"])})[1]
     (r.ok if f"{gw}/24" in sh(["ip", "-4", "-o", "addr", "show", "dev", ap])[1] else r.bad)(f"{ap} has {gw}/24")
     (r.ok if Path("/proc/sys/net/ipv4/ip_forward").read_text().strip() == "1" else r.bad)("ip_forward = 1")
     be = fw_backend()
     if be == "firewalld":
         zones = sh(["firewall-cmd", "--get-active-zones"])[1]
-        r.ok("firewalld : zone fmh active with the hotspot") if re.search(rf"{FW_ZONE}\s*\n\s*interfaces:.*{ap}", zones) else r.bad("firewalld : hotspot0 missing from zone fmh")
+        r.ok("firewalld : zone hosplot active with the hotspot") if re.search(rf"{FW_ZONE}\s*\n\s*interfaces:.*{ap}", zones) else r.bad("firewalld : hotspot0 missing from zone hosplot")
     else:
-        r.ok("nftables : NAT table present") if sh(["nft", "list", "table", "inet", NFT_TABLE])[0] == 0 else r.bad("nftables : NAT table missing")
+        r.info("firewalld inactive: NAT is provided by the hosplot nftables table")
+    (r.ok if sh(["nft", "list", "table", "inet", NFT_TABLE])[0] == 0 else r.bad)(f"nftables : guest isolation table '{NFT_TABLE}'")
     udp = sh(["ss", "-H", "-lnu"])[1]
     (r.ok if f"{gw}:53" in udp else r.bad)("dnsmasq listening for DNS on the gateway")
     (r.ok if "0.0.0.0:67" in udp or f"{gw}%{ap}:67" in udp or ":67" in udp else r.bad)("dnsmasq listening for DHCP (UDP 67)")
@@ -1217,22 +1443,27 @@ def cmd_selftest(cfg):
 
 # ----------------------------------------------------------------------------- CLI
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="fedora-mobile-hotspot", description="STA+AP hotspot on a single Wi-Fi adapter")
+    ap = argparse.ArgumentParser(prog="hosplot", description="STA+AP hotspot on a single Wi-Fi adapter")
     ap.add_argument("--version", action="version", version=VERSION)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ("start", "stop", "status", "selftest", "run", "cleanup", "install-firewall"):
+    for n in ("start", "stop", "status", "selftest", "credentials", "run", "cleanup", "install-firewall"):
         sub.add_parser(n)
     d = sub.add_parser("doctor")
     d.add_argument("--live", action="store_true", help="actually test AP VIF creation")
     c = sub.add_parser("configure")
-    for k in ("ssid", "passphrase", "security", "country"):
+    for k in ("ssid", "security", "country"):
         c.add_argument(f"--{k}")
+    c.add_argument("--allow-lan", choices=("yes", "no"), help="let guests reach private networks (default: no)")
+    key = c.add_mutually_exclusive_group()
+    key.add_argument("--passphrase-stdin", action="store_true", help="read the WPA key from standard input")
+    key.add_argument("--generate-passphrase", action="store_true", help="choose a new random WPA key")
     a = ap.parse_args(argv)
     try:
         cfg = load_config()
         if a.cmd == "start": return cmd_start(cfg)
         if a.cmd == "stop": return cmd_stop(cfg)
         if a.cmd == "status": return cmd_status(cfg)
+        if a.cmd == "credentials": return cmd_credentials(cfg)
         if a.cmd == "configure": return cmd_configure(cfg, a)
         if a.cmd == "doctor": return cmd_doctor(cfg, a.live)
         if a.cmd == "selftest": return cmd_selftest(cfg)

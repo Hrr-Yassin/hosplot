@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
+# Install the GNOME Shell extension for the current user.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 [[ $EUID -ne 0 ]] || { echo 'Run this installer as your desktop user, without sudo.' >&2; exit 1; }
-uuid=mobile-hotspot@fedora-mobile-hotspot.local
-target="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$uuid"
+uuid=hosplot@hrr-yassin.github.io
+shell_data="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell"
+target="$shell_data/extensions/$uuid"
 if [[ -e "$target" ]]; then
-    backup="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/mobile-hotspot-backups/$(date +%s%N)"
+    backup="$shell_data/hosplot-backups/$(date +%s%N)"
     install -d -m 0700 "$(dirname -- "$backup")"
-    cp -a -- "$target" "$backup"
+    mv -- "$target" "$backup"
     printf 'Previous extension saved to %s\n' "$backup"
 fi
-install -d -m 0755 "$target"
-for name in metadata.json extension.js prefs.js client.js state.js devices.js; do
-    install -m 0644 "extension/$name" "$target/$name"
-done
-printf '%s\n' 'Extension installed. Log out and back in, then run:' "gnome-extensions enable $uuid"
+make --no-print-directory install-extension DESTDIR= EXTENSIONDIR="$target"
+printf '%s\n' 'Extension installed. Log out and back in, then run:' "  gnome-extensions enable $uuid"

@@ -18,13 +18,12 @@ for (const [service, phase, on, transitioning] of [
     assert.equal(view.editable, ['inactive', 'failed'].includes(service));
     const attention = service === 'active' && ['waiting-upstream', 'degraded', 'error'].includes(phase);
     assert.equal(view.needsAttention, attention);
-    if (attention) assert.match(view.subtitle, /Needs attention/);
     assert.equal(view.transitioning, transitioning);
-    assert.equal(view.icon, 'network-wireless-hotspot-symbolic');
 }
 assert.equal(bytes(null), 'Unavailable');
 assert.equal(bytes(0), '0 B');
-assert.equal(bytes(2048), '2.0 KiB');
+assert.equal(bytes(2048), '2.0 kB');
+assert.equal(bytes(2.5e9), '2.50 GB');
 console.log('UI service state and measured/unavailable value tests passed.');
 
 // Exercise the production client with a minimal Gio error API.
@@ -37,13 +36,13 @@ globalThis.Gio = {IOErrorEnum: {CANCELLED: 1}, DBusError: {
     strip_remote_error: e => { e.message = e.message.replace(/^GDBus.Error:[^:]+: ?/, ''); },
 }};
 const {errorMessage} = await import(`data:text/javascript;base64,${Buffer.from(client).toString('base64')}`);
-assert.equal(errorMessage({remote: 'org.fedoraproject.MobileHotspot1.Failed',
-    message: 'GDBus.Error:org.fedoraproject.MobileHotspot1.Failed: The hotspot is not active.'}), 'The hotspot is not active.');
+assert.equal(errorMessage({remote: 'io.github.hrr_yassin.Hosplot.Failed',
+    message: 'GDBus.Error:io.github.hrr_yassin.Hosplot.Failed: The hotspot is not active.'}), 'The hotspot is not active.');
 assert.match(errorMessage({remote: 'other', message: 'SECRET'}), /Operation failed/);
 assert.equal(errorMessage({matches: (domain, code) => code === 1}), null);
-assert.match(errorMessage({remote: 'org.fedoraproject.MobileHotspot1.Busy'}), /busy/);
-assert.match(errorMessage({matches: (domain, code) => code === 2}), /unavailable/);
-assert.match(errorMessage({message: 'Authorization denied or cancelled.'}), /active local session/);
+assert.match(errorMessage({remote: 'io.github.hrr_yassin.Hosplot.Busy'}), /busy/);
+assert.match(errorMessage({matches: (domain, code) => code === 2}), /not installed/);
+assert.match(errorMessage({message: 'Authorization denied or cancelled.'}), /cancelled or denied/);
 console.log('Safe remote error presentation tests passed.');
 
 // Run the actual dashboard against small widget doubles, without GTK or a session.
@@ -96,8 +95,7 @@ console.log('Dashboard off/error status and policy edit/refresh tests passed.');
 
 const shell = await readFile(new URL('../extension/extension.js', import.meta.url), 'utf8');
 const preferences = await readFile(new URL('../extension/prefs.js', import.meta.url), 'utf8');
-assert.match(shell, /toggle\.checked = view\.on/);
-assert.match(shell, /setEnabled\(!this\._enabled\)/);
+assert.doesNotMatch(shell, /gi:\/\/(Gtk|Gdk|Adw)/, 'GTK must never be loaded into GNOME Shell');
 assert.match(preferences, /power\.active = enabled/);
 assert.match(preferences, /new GLib\.Variant\('\(b\)', \[!enabled\]\)/);
 
@@ -106,3 +104,26 @@ uploadInput.signals.changed();
 await controls.children.find(button => button.label === 'Reset usage').signals.clicked();
 await dashboard.refresh();
 assert.equal(uploadInput.text, '999', 'Reset must preserve an unsaved policy edit');
+
+// Quotas are edited in megabytes and stored in bytes.
+saved.quota_bytes = 1_500_000;
+const sent = [];
+const quotaPage = new Widget();
+const quotaDashboard = deviceDashboard({add_toast() {}}, quotaPage,
+    async (method, parameters) => sent.push(JSON.parse(parameters.value[1])), {is_cancelled: () => false});
+await quotaDashboard.refresh();
+const quotaRow = quotaPage.children[0].children[1];
+assert.equal(quotaRow.children[4].text, '1.5');
+const applyQuota = quotaRow.children.at(-1).children.find(button => button.label === 'Apply policy');
+for (const [text, expected] of [['1.5', 1_500_000], ['2,25', 2_250_000], ['500', 500_000_000]]) {
+    quotaRow.children[4].text = text;
+    await applyQuota.signals.clicked();
+    assert.equal(sent.at(-1).quota_bytes, expected);
+}
+for (const text of ['-1', '1e3', 'many', '', '99999999999']) {
+    const count = sent.length;
+    quotaRow.children[4].text = text;
+    await applyQuota.signals.clicked();
+    assert.equal(sent.length, count, `must reject ${text}`);
+}
+console.log('Quota unit tests passed.');

@@ -1,70 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 import Gio from 'gi://Gio';
-import St from 'gi://St';
-import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
-import {call, errorMessage} from './client.js';
+import {call, errorMessage, isMissing, SETUP_URL} from './client.js';
+import {QRDialog} from './qrDialog.js';
 import {viewState} from './state.js';
 
+const ICON = 'network-wireless-hotspot-symbolic';
+
 const HotspotToggle = GObject.registerClass(
-class HotspotToggle extends QuickSettings.QuickMenuToggle {
+class HosplotToggle extends QuickSettings.QuickMenuToggle {
     constructor(extension) {
-        super({title: 'Hotspot',
-            iconName: 'network-wireless-hotspot-symbolic', toggleMode: false, reactive: false});
-        this.menu.setHeader('network-wireless-hotspot-symbolic', 'Hotspot');
-        this.qrItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        const card = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
-        this.qrArea = new St.DrawingArea({width: 192, height: 192,
-            x_align: Clutter.ActorAlign.CENTER, accessible_name: 'Wi-Fi connection QR code'});
-        this.qrArea.connect('repaint', area => {
-            const cr = area.get_context();
-            const [width, height] = area.get_surface_size();
-            cr.setSourceRGB(1, 1, 1);
-            cr.paint();
-            const matrix = this.qrMatrix;
-            if (matrix) {
-                const cell = Math.floor(Math.min(width, height) / matrix.length);
-                const left = Math.floor((width - cell * matrix.length) / 2);
-                const top = Math.floor((height - cell * matrix.length) / 2);
-                cr.setSourceRGB(0, 0, 0);
-                matrix.forEach((row, y) => row.forEach((dark, x) => {
-                    if (dark)
-                        cr.rectangle(left + x * cell, top + y * cell, cell, cell);
-                }));
-                cr.fill();
-            }
-            cr.$dispose();
-        });
-        card.add_child(this.qrArea);
-        this.qrItem.add_child(card);
-        this.menu.addMenuItem(this.qrItem, 0);
-        this.qrItem.visible = true;
-        this.menu.connect('open-state-changed', (_menu, open) => {
-            if (open)
-                extension.showQR();
-            if (!open) {
-                this.qrRequest?.cancel();
-                this.qrRequest = null;
-                this.qrMatrix = null;
-                this.qrArea.queue_repaint();
-            }
-        });
+        super({title: 'Hotspot', iconName: ICON, toggleMode: false, reactive: false});
+        this.menu.setHeader(ICON, 'Hotspot');
+        this.qrItem = this.menu.addAction('Show QR Code…', () => extension.showQR());
+        this.guideItem = this.menu.addAction('Setup Guide', () => extension.showGuide());
+        this.guideItem.visible = false;
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this.menu.addAction('Hotspot Settings', () => extension.showPreferences());
-        this.connect('clicked', () => extension.setEnabled(!this._enabled));
+        this.settingsItem = this.menu.addAction('Hotspot Settings', () => extension.showPreferences());
+        this.connect('clicked', () => extension.activateTile());
     }
 });
 
 const Indicator = GObject.registerClass(
-class Indicator extends QuickSettings.SystemIndicator {
+class HosplotIndicator extends QuickSettings.SystemIndicator {
     constructor(extension) {
         super();
         this.icon = this._addIndicator();
-        this.icon.icon_name = 'network-wireless-hotspot-symbolic';
+        this.icon.icon_name = ICON;
         this.icon.visible = false;
         this.toggle = new HotspotToggle(extension);
         this.quickSettingsItems.push(this.toggle);
@@ -76,21 +43,45 @@ class Indicator extends QuickSettings.SystemIndicator {
     }
 });
 
-export default class HotspotExtension extends Extension {
+export default class HosplotExtension extends Extension {
     enable() {
         this._cancellable = new Gio.Cancellable();
-        this._indicator = new Indicator(this);
-        Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
-        this._placeAfterPowerMode();
+        this._enabled = false;
+        this._missing = false;
+        this._failed = false;
         this._busy = false;
         this._polling = false;
-        this._lastError = '';
         this._refreshPending = false;
+        this._lastError = '';
+        this._indicator = new Indicator(this);
+        // At logout GNOME Shell destroys the panel without disabling extensions first.
+        this._indicator.toggle.connect('destroy', () => this._release());
+        Main.panel.statusArea.quickSettings.addExternalIndicator(this._indicator);
+        this._placeAfterPowerMode();
         this._refresh();
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
             this._refresh();
             return GLib.SOURCE_CONTINUE;
         });
+    }
+
+    disable() {
+        const indicator = this._indicator;
+        this._release();
+        indicator?.destroy();
+    }
+
+    /** Stop all activity. Safe to call repeatedly, and while the widgets are being destroyed. */
+    _release() {
+        this._cancellable?.cancel();
+        this._cancellable = null;
+        if (this._timer)
+            GLib.source_remove(this._timer);
+        this._timer = null;
+        this._indicator = null;
+        this._qrPending = false;
+        this._dialog?.destroy();
+        this._dialog = null;
     }
 
     _placeAfterPowerMode() {
@@ -102,41 +93,49 @@ export default class HotspotExtension extends Extension {
             parent.set_child_above_sibling(tile, powerMode);
     }
 
+    activateTile() {
+        if (this._missing)
+            this.showGuide();
+        else
+            this.setEnabled(!this._enabled);
+    }
+
+    showGuide() {
+        Main.panel.closeQuickSettings();
+        Gio.AppInfo.launch_default_for_uri(SETUP_URL, global.create_app_launch_context(0, -1));
+    }
+
     async showPreferences() {
         try {
             await this.openPreferences();
             return true;
         } catch (error) {
-            console.error(`Mobile Hotspot preferences failed: ${error.name}: ${error.message}`);
+            console.error(`Hosplot preferences failed: ${error}`);
             if (this._indicator)
-                Main.notify('Mobile Hotspot', 'Could not open Hotspot Settings. Check the GNOME Shell journal.');
+                Main.notify('Hosplot', 'Could not open Hotspot Settings.');
             return false;
         }
     }
 
     async showQR() {
-        const toggle = this._indicator?.toggle;
-        // QR loading responds only to an explicitly opened submenu.
-        if (!toggle?.menu.isOpen || toggle.qrRequest)
+        if (!this._indicator || this._qrPending || this._dialog)
             return;
-        const cancellable = new Gio.Cancellable();
-        toggle.qrRequest = cancellable;
-        toggle.qrItem.visible = true;
-        toggle.qrMatrix = null;
-        toggle.qrArea.visible = false;
+        const cancellable = this._cancellable;
+        this._qrPending = true;
         try {
-            const result = await call('GetConnectionQR', null, cancellable);
-            if (cancellable.is_cancelled() || !toggle.menu.isOpen)
+            const connection = await call('GetConnectionQR', null, cancellable);
+            if (cancellable.is_cancelled())
                 return;
-            toggle.qrMatrix = result.matrix;
-            toggle.qrArea.visible = true;
-            toggle.qrArea.queue_repaint();
+            this._dialog = new QRDialog(connection);
+            this._dialog.connect('destroy', () => (this._dialog = null));
+            this._dialog.open();
         } catch (error) {
-            if (!cancellable.is_cancelled())
-                console.warn(`Mobile Hotspot QR failed: ${errorMessage(error) ?? error.name}`);
+            const message = errorMessage(error);
+            if (!cancellable.is_cancelled() && message)
+                Main.notify('Hosplot', message);
         } finally {
-            if (toggle.qrRequest === cancellable)
-                toggle.qrRequest = null;
+            if (!cancellable.is_cancelled())
+                this._qrPending = false;
         }
     }
 
@@ -149,29 +148,11 @@ export default class HotspotExtension extends Extension {
             const state = await call('GetStatus', null, cancellable);
             if (cancellable.is_cancelled() || this._busy)
                 return;
-            const toggle = this._indicator.toggle;
-            const view = viewState(state);
-            this._placeAfterPowerMode();
-            toggle._enabled = view.enabled;
-            toggle.checked = view.on;
-            toggle.iconName = view.icon;
-            toggle.reactive = !view.transitioning;
-            this._indicator.icon.visible = view.on;
-            this._indicator.icon.icon_name = view.icon;
-            this._indicator.icon.set_style(view.on ? 'color: #33d17a;' : null);
-            if (state.error && state.error !== this._lastError)
-                Main.notify('Mobile Hotspot', state.error);
-            this._lastError = state.error;
+            this._failed = false;
+            this._showState(state);
         } catch (error) {
-            if (!cancellable.is_cancelled()) {
-                console.warn(`Mobile Hotspot status refresh failed: ${error.stack ?? error.name}`);
-                this._indicator.toggle.checked = false;
-                this._indicator.toggle.iconName = 'network-wireless-hotspot-symbolic';
-                this._indicator.icon.visible = false;
-                this._indicator.icon.icon_name = 'network-wireless-offline-symbolic';
-                this._indicator.icon.set_style(null);
-                this._indicator.toggle.reactive = false;
-            }
+            if (!cancellable.is_cancelled())
+                this._showFailure(error);
         } finally {
             if (!cancellable.is_cancelled()) {
                 this._polling = false;
@@ -183,23 +164,60 @@ export default class HotspotExtension extends Extension {
         }
     }
 
+    _showState(state) {
+        const {icon, toggle} = this._indicator;
+        const view = viewState(state);
+        this._placeAfterPowerMode();
+        this._missing = false;
+        this._enabled = view.enabled;
+        toggle.checked = view.on;
+        toggle.reactive = !view.transitioning;
+        toggle.subtitle = view.needsAttention ? 'Needs attention' : null;
+        toggle.qrItem.visible = true;
+        toggle.guideItem.visible = false;
+        icon.visible = view.on;
+        icon.set_style(view.on ? 'color: #33d17a;' : null);
+        if (state.error && state.error !== this._lastError)
+            Main.notify('Hosplot', state.error);
+        this._lastError = state.error;
+    }
+
+    _showFailure(error) {
+        const {icon, toggle} = this._indicator;
+        // Polling continues, but one problem deserves one log entry.
+        if (!this._failed)
+            console.warn(`Hosplot status refresh failed: ${error}`);
+        this._failed = true;
+        this._missing = isMissing(error);
+        this._enabled = false;
+        toggle.checked = false;
+        toggle.reactive = this._missing;
+        toggle.subtitle = this._missing ? 'Service not installed' : 'Service unavailable';
+        toggle.qrItem.visible = false;
+        toggle.guideItem.visible = this._missing;
+        icon.visible = false;
+        icon.set_style(null);
+    }
+
     async setEnabled(enabled) {
-        if (this._busy || !this._indicator || !this._indicator.toggle.reactive)
+        if (this._busy || !this._indicator?.toggle.reactive)
             return;
         const cancellable = this._cancellable;
         const toggle = this._indicator.toggle;
-        const previousChecked = toggle.checked;
+        const previous = toggle.checked;
         this._busy = true;
         toggle.reactive = false;
         toggle.checked = enabled;
         try {
             await call('SetEnabled', new GLib.Variant('(b)', [enabled]), cancellable);
         } catch (error) {
-            if (!cancellable.is_cancelled())
-                toggle.checked = previousChecked;
-            const message = errorMessage(error);
-            if (!cancellable.is_cancelled() && message)
-                Main.notify('Mobile Hotspot', message);
+            if (!cancellable.is_cancelled()) {
+                toggle.checked = previous;
+                // The next refresh would report the same failure again.
+                this._lastError = errorMessage(error);
+                if (this._lastError)
+                    Main.notify('Hosplot', this._lastError);
+            }
         } finally {
             if (!cancellable.is_cancelled()) {
                 this._busy = false;
@@ -209,16 +227,5 @@ export default class HotspotExtension extends Extension {
                     this._refresh();
             }
         }
-    }
-
-    disable() {
-        this._cancellable.cancel();
-        this._indicator.toggle.qrRequest?.cancel();
-        if (this._timer)
-            GLib.source_remove(this._timer);
-        this._timer = null;
-        this._indicator.destroy();
-        this._indicator = null;
-        this._cancellable = null;
     }
 }
