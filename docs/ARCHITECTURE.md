@@ -4,16 +4,30 @@ The Python engine manages NetworkManager profile cloning, regulatory checks,
 STA/AP channels, hostapd, dnsmasq, IPv4 NAT, systemd cleanup and upstream recovery.
 Service startup runs preflight, scans for the strongest allowed same-SSID 2.4 GHz
 BSSID when needed, and selects a private /24 with no main-table route overlap.
+The same move to 2.4 GHz happens while sharing when the upstream roams to a channel
+where an AP is forbidden; without an alternative the engine waits with a growing delay.
 The chosen subnet is published in runtime state. Cleanup restores the original
 profile only while the temporary one is still active, preserving manual changes.
 The device-policy helper runs before hostapd accepts clients.
+
+## Guest isolation
+
+The `inet hosplot` nftables table is always loaded, with or without firewalld, before
+hostapd starts; failure refuses to share. Its chains run before those of other firewalls,
+and a drop is final whatever they accept later. Guests may use DHCP, DNS and ping on the
+gateway address, and nothing else on the host. Forwarded traffic must come from the
+hotspot subnet and, unless `allow_lan = yes`, must not go to private, shared (100.64/10),
+link-local, loopback or multicast addresses. IPv6 from and to guests is dropped. New
+connections towards guests are dropped. Networks with *public* addresses behind the
+laptop are not recognized as local. Accepting is not final in nftables, so restrictive
+third-party rules (Docker, ufw) still apply.
 
 ```text
 GNOME Shell Quick Settings             GTK/libadwaita preferences
              +---------- asynchronous system D-Bus ---------+
                                     |
-                   org.fedoraproject.MobileHotspot1
-                   /org/fedoraproject/MobileHotspot1
+                   io.github.hrr_yassin.Hosplot
+                   /io/github/hrr_yassin/Hosplot
                                     |
                       Polkit unique-sender check
                                     |
@@ -34,14 +48,17 @@ GNOME Shell Quick Settings             GTK/libadwaita preferences
 | --- | --- | --- | --- |
 | GetStatus | none | JSON service, phase, SSID, association count, sanitized error | read |
 | GetDevices | none | JSON device records, availability and sanitized monitor error | read |
+| GetConnectionQR | none | JSON SSID, password and QR matrix | share |
 | SetEnabled | boolean | none | power |
 | Configure | SSID, optional new password | none | manage |
 | SetDevicePolicy | unicast MAC, strict policy JSON | none | manage |
 | DisconnectDevice | unicast MAC | none | manage |
 | ResetDeviceUsage | unicast MAC | none | manage |
 
-Action IDs start with `org.fedoraproject.mobile-hotspot.`. `read` and `power` allow
-active local sessions without an authentication dialog. `manage` requires
+Action IDs start with `io.github.hrr-yassin.hosplot.`. `read` and `power` allow
+active local sessions without an authentication dialog. `share` reveals the Wi-Fi
+password and requires the user's own password (`auth_self_keep`), so that programs
+cannot read it silently. `manage` requires
 `auth_admin_keep`; Polkit briefly caches authorization rather than repeatedly
 prompting for each device operation. All actions deny inactive/remote callers by
 default. Local administrators may override these defaults using normal Polkit rules.
@@ -54,7 +71,7 @@ methods. GNOME extensions do not have a distinct trustworthy D-Bus identity. No
 sudoers entries, arbitrary path/command arguments, setuid executables, `pkexec`,
 or unrestricted passwordless root access are used. Only root may own the service
 bus name. Policy reads do not invoke an interactive authentication agent; only
-manage operations set Polkit's allow-interaction flag.
+manage and share operations set Polkit's allow-interaction flag.
 
 The GLib event loop handles D-Bus and Polkit callbacks. A bounded queue of eight
 requests and a two-worker executor handle desktop requests. A separate monitoring
@@ -70,14 +87,13 @@ restart-on-failure, and independently D-Bus activatable.
 ## Data and UI boundaries
 
 The Shell module imports no GTK. Native `QuickMenuToggle.checked` provides the
-GNOME accent background, the icon changes between hotspot and offline, and the
-panel indicator remains visible while off and is green while running. Both desktop views use tested pure state
+GNOME accent background, and the panel indicator is visible and green while running. Both desktop views use tested pure state
 mapping. The power controls reflect enabled service states (active/activating/reloading/refreshing).
 Only active/running makes the indicator green; active attention phases remain
 checked and can be switched off. Startup
 and shutdown disable the power control; failures and controller unavailability
-clear the active indication. Two-second asynchronous polls also observe CLI-driven
-changes. Error messages never expose raw subprocess output or credentials.
+clear the active indication. Asynchronous polls also observe CLI-driven
+changes. Causes cross D-Bus only as identifiers mapped to fixed texts in `control.py`. Error messages never expose raw subprocess output or credentials.
 
 Preferences provide network properties and an expandable device dashboard. Device
 labels disable markup. Rates use monotonic counter deltas; missing measurements
@@ -87,7 +103,7 @@ Saved policies stay visible for disconnected devices. Closing preferences or
 disabling the extension cancels pending calls and timers, but does not stop the AP
 or undo an already-authorized operation.
 
-The password is write-only over D-Bus. Empty input preserves the existing secret.
+Status replies never contain the password; only `GetConnectionQR` does. Empty input preserves the existing secret.
 Configuration editing requires inactive/failed systemd state and uses engine
 validation, symlink refusal, 0600 temporary files, fsync and atomic replacement.
 It preserves unrelated settings and comments. Root and privileged bus monitors can

@@ -1,6 +1,6 @@
 # Device management and implementation limits
 
-Open Quick Settings → Mobile Hotspot arrow → Hotspot Settings. The connected devices
+Open Quick Settings → Hotspot arrow → Hotspot Settings → Controls. The devices
 section includes current stations and saved history. Expand a device for its MAC,
 DHCP name and IPv4 address, measured upload/download rates, separate byte totals,
 observed connection duration, and graphical policy controls. Offline history stays
@@ -17,8 +17,8 @@ visible so a blocked device can be unblocked before reconnecting.
   limit. Maximum is 10,000,000 kbit/s. These are `tc` token-bucket policers, with
   roughly 100 ms burst allowance (minimum 1600 bytes), not latency-aware queued
   shaping. Excess packets drop; TCP backs off, and UDP applications can lose data.
-- Quotas use integer **bytes**, combine both directions, and last until manually
-  reset. Maximum is 10^15 bytes. Zero means unlimited. Existing measured lifetime
+- Quotas are entered in **MB** (10^6 bytes), combine both directions, and last until
+  manually reset. Maximum is 10^15 bytes. Zero means unlimited. Existing measured lifetime
   usage counts toward a newly set quota; reset first for a fresh allowance.
 - At quota exhaustion, the kernel blocks further unicast traffic immediately.
   **Block** also adds the MAC to hostapd's deny ACL; **Disconnect** deauthenticates
@@ -31,7 +31,7 @@ visible so a blocked device can be unblocked before reconnecting.
 
 Administrator authorization is required for these changes, cached briefly by
 Polkit (`auth_admin_keep`). Read access and power switching require an active local
-session. Remote and inactive sessions are denied by default. Permission applies
+session. Showing the Wi-Fi password requires the user's own password. Remote and inactive sessions are denied by default. Permission applies
 to applications acting as that session's user; the extension has no exclusive
 identity. No sudoers rule, setuid helper, generic root command API or passwordless
 administrator grant is installed.
@@ -46,7 +46,7 @@ are unverified device-supplied labels, never interpreted as markup or commands.
 Static-IP clients still have MAC policies and counters, but can have no known IPv4.
 
 Each known MAC has named upload/download counters in the project's **netdev
-fmh_devices** nftables table. Ingress matches Ethernet source MAC and egress
+hosplot_devices** nftables table. Ingress matches Ethernet source MAC and egress
 matches destination MAC on the AP interface. A shared named quota object across
 both hooks enforces the combined allowance in the kernel, even if the controller
 crashes. MAC matching covers IPv4, IPv6 and other EtherTypes without depending on
@@ -71,7 +71,7 @@ An explicit MAC block drops before accounting. This is measured interface traffi
 not a claim of successfully delivered application bytes.
 
 Rates are counter differences divided by monotonic elapsed time, shown in **B/s**
-with binary KiB/MiB units. A first sample, stopped AP, or failed query gives
+with decimal kB/MB/GB units. A first sample, stopped AP, or failed query gives
 **Unavailable**, not a fabricated zero. Duration is observed association time
 since this monitor first saw the station; controller restarts and reconnects reset
 it. Associations that disappear and return entirely between polls cannot be detected.
@@ -80,7 +80,7 @@ New, previously unknown MACs are accounted only after their first discovery pass
 ## Persistence and recovery
 
 Policies, totals, and optional device history are atomically checkpointed to
-`/var/lib/fedora-mobile-hotspot/devices.json` (0600, directory 0700). A file lock
+`/var/lib/hosplot/devices.json` (0600, directory 0700). A file lock
 serializes the daemon and startup helper. Both directions initialize kernel
 counters with saved cumulative totals. Existing live counters are read before
 rebuilding, preserving usage across controller restarts. Saved quota consumption
@@ -97,6 +97,8 @@ kernel rules continue enforcing saved policies while it restarts. Interface-inde
 changes, missing nft tables, service stops, and hostapd recovery are reconciled.
 Monitor failures make device state unavailable; if any restrictive policy exists,
 the controller stops the AP instead of claiming that enforcement still works.
+Only slow answers from systemd are tolerated, for three passes, because the rules in
+the kernel remain active meanwhile.
 An external administrator can alter/delete rules, disable services, or edit state;
 this system cannot defend against root.
 
