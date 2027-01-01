@@ -103,6 +103,7 @@ install -d -m 0700 %{buildroot}%{_sharedstatedir}/%{name}
 %changelog
 * Fri Jan 01 2027 Hrr-Yassin <Hrr-Yassin@users.noreply.github.com> - 2.0.1-1
 - Show the QR code directly in Quick Settings
+- Keep working after Polkit restarts
 
 * Fri Jan 01 2027 Hrr-Yassin <Hrr-Yassin@users.noreply.github.com> - 2.0.0-1
 - First package, under the new name Hosplot

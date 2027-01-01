@@ -5,6 +5,8 @@
 - Show the QR code as soon as the Quick Settings menu opens, without asking for a password. Administrators
   can require one again; see the [user guide](docs/USER_GUIDE.md#protecting-the-qr-code).
 - Record failed and refused requests in the journal of `hosplot-control`.
+- Keep working after Polkit restarts, for example during a system update. Every request failed with
+  "Authorization service unavailable" until the controller was restarted.
 
 ## 2.0.0 — 2027-01-01
 

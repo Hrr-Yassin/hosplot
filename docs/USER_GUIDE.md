@@ -62,7 +62,7 @@ The QR code contains the Wi-Fi password, and anyone using your unlocked session 
 your login password first, save this as `/etc/polkit-1/rules.d/50-hosplot.rules`:
 
 ```js
-polkit.addRule((action, subject) => {
+polkit.addRule(function(action, subject) {
     if (action.id === 'io.github.hrr-yassin.hosplot.share' && subject.active && subject.local)
         return polkit.Result.AUTH_SELF_KEEP;
 });

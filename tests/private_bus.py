@@ -36,6 +36,15 @@ class Policy(dbus.service.Object):
     def AllowManagement(self, allowed):
         self.allowed = bool(allowed)
 
+    @dbus.service.method('org.example.TestPolicy', in_signature='', out_signature='')
+    def Restart(self):
+        # Like a Polkit update: the same name gets a new owner and the former one is gone.
+        global policy
+        self.connection.release_name('org.freedesktop.PolicyKit1')
+        self.remove_from_connection()
+        policy = Policy(dbus.SessionBus(private=True))
+        policy.allowed = self.allowed
+
 
 class FakeController:
     def __init__(self):
@@ -128,6 +137,7 @@ else:
             proxy.SetDevicePolicy('02:11:22:33:44:55', '{}', timeout=5)
             proxy.DisconnectDevice('02:11:22:33:44:55', timeout=5)
             proxy.ResetDeviceUsage('02:11:22:33:44:55', timeout=5)
+            policy.Restart()
             proxy.SetEnabled(True, timeout=5)
             assert json.loads(proxy.GetStatus(timeout=5))['service'] == 'active'
             proxy.Configure('Saved', 'test-password', timeout=5)

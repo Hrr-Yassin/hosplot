@@ -30,8 +30,10 @@ class Service(dbus.service.Object):
         self.monitor = threading.Thread(target=self.monitor_devices, daemon=True)
         self.monitor.start()
         self.bus = bus
+        # Updates restart Polkit, so address it by name rather than by its current process.
         self.authority = dbus.Interface(bus.get_object('org.freedesktop.PolicyKit1',
-            '/org/freedesktop/PolicyKit1/Authority'), 'org.freedesktop.PolicyKit1.Authority')
+            '/org/freedesktop/PolicyKit1/Authority', follow_name_owner_changes=True),
+            'org.freedesktop.PolicyKit1.Authority')
         self.name = dbus.service.BusName(NAME, bus, do_not_queue=True)
         super().__init__(bus, PATH)
 
