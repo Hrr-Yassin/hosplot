@@ -7,7 +7,7 @@ export function viewState(state) {
     const needsAttention = state.service === 'active' && ['degraded', 'error', 'waiting-upstream'].includes(state.phase);
     return {on, enabled, transitioning, needsAttention, editable: ['inactive', 'failed'].includes(state.service),
         subtitle: `${on ? 'On' : transitioning ? 'Changing' : state.service === 'failed' ? 'Failed' : state.service === 'active' ? 'Needs attention' : 'Off'} · ${state.ssid}`,
-        icon: on ? 'network-wireless-hotspot-symbolic' : 'network-wireless-offline-symbolic'};
+        icon: 'network-wireless-hotspot-symbolic'};
 }
 
 export function bytes(value) {

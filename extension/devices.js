@@ -5,8 +5,8 @@ import {call} from './client.js';
 import {bytes} from './state.js';
 
 export function deviceDashboard(window, page, operate, cancellable) {
-    const group = new Adw.PreferencesGroup({title: 'Connected devices and saved policies',
-        description: 'Measured AP interface traffic. Rates are bytes/second. Names and IPv4 addresses come from DHCP; unavailable values are shown explicitly. Edit the controls, then choose Apply policy to save. Policies identify MAC addresses, not people.'});
+    const group = new Adw.PreferencesGroup({title: 'Devices',
+        description: 'Open a device to see usage, set limits, or block access.'});
     page.add(group);
     const health = new Adw.ActionRow({title: 'Device monitor', subtitle: 'Checking…'});
     group.add(health);
@@ -90,6 +90,9 @@ export function deviceDashboard(window, page, operate, cancellable) {
         }});
     }
     return {
+        showUnavailable() {
+            health.subtitle = 'Device monitor unavailable';
+        },
         setBusy(busy) {
             group.sensitive = !busy;
         },

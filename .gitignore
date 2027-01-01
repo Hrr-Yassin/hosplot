@@ -2,3 +2,6 @@ __pycache__/
 *.py[cod]
 dist/
 fedora-mobile-hotspot.original
+# Local screenshots can contain the Wi-Fi QR code, which embeds the password.
+sreenshots/
+screenshots/

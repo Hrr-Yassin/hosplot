@@ -20,7 +20,7 @@ for (const [service, phase, on, transitioning] of [
     assert.equal(view.needsAttention, attention);
     if (attention) assert.match(view.subtitle, /Needs attention/);
     assert.equal(view.transitioning, transitioning);
-    assert.equal(view.icon, on ? 'network-wireless-hotspot-symbolic' : 'network-wireless-offline-symbolic');
+    assert.equal(view.icon, 'network-wireless-hotspot-symbolic');
 }
 assert.equal(bytes(null), 'Unavailable');
 assert.equal(bytes(0), '0 B');

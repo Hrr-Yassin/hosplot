@@ -687,13 +687,13 @@ class Hotspot:
 
     # -- AP
     def wait_enabled(self, timeout=12):
-        t = time.time()
-        while time.time() - t < timeout:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
             if self.hostapd.poll() is not None:
                 return False
             if "state=ENABLED" in sh(["hostapd_cli", "-p", str(self.ctrl), "-i", self.ap, "status"])[1]:
                 return True
-            time.sleep(0.5)
+            time.sleep(0.1)
         return False
 
     def start_ap(self, freq):
@@ -735,14 +735,18 @@ class Hotspot:
                     channel=freq_to_chan(freq), subnet=str(self.net), error="", hint="")
         log("AP active.")
 
-    def kill_hostapd(self):
-        if self.hostapd:
-            self.hostapd.terminate()
+    @staticmethod
+    def stop_child(process):
+        if process:
+            process.terminate()
             try:
-                self.hostapd.wait(5)
+                process.wait(5)
             except subprocess.TimeoutExpired:
-                self.hostapd.kill()
-                self.hostapd.wait()
+                process.kill()
+                process.wait()
+
+    def kill_hostapd(self):
+        self.stop_child(self.hostapd)
         self.hostapd = None
         self.pids()
 
@@ -820,7 +824,12 @@ class Hotspot:
         lost = None
         mismatch = fails = 0
         while not self.stopping:
-            time.sleep(poll)
+            deadline = time.monotonic() + poll
+            while not self.stopping:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(remaining, 0.1))
             if self.stopping:
                 break
             if self.hostapd and self.hostapd.poll() is not None:
@@ -894,8 +903,10 @@ def cmd_run(cfg):
         return 2
     finally:
         hs.kill_hostapd()
-        if hs.dnsmasq:
-            hs.dnsmasq.terminate()
+        # Reap dnsmasq here so cleanup doesn't wait on its zombie PID.
+        hs.stop_child(hs.dnsmasq)
+        hs.dnsmasq = None
+        hs.pids()
         cleanup(cfg)
 
 
@@ -930,7 +941,7 @@ def cmd_start(cfg):
             raise HotspotError(st.get("error", "unknown error"), st.get("hint", ""))
         if st.get("phase") == "degraded":
             raise HotspotError(st.get("error", "hotspot degraded"), st.get("hint", ""))
-        time.sleep(0.5)
+        time.sleep(0.1)
     raise HotspotError("The hotspot did not reach the 'running' state within 30 s.", "journalctl -u fedora-mobile-hotspot -n 50")
 
 

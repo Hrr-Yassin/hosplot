@@ -10,36 +10,36 @@ import {deviceDashboard} from './devices.js';
 export default class HotspotPreferences extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const cancellable = new Gio.Cancellable();
-        const page = new Adw.PreferencesPage({title: 'Mobile Hotspot', icon_name: 'network-wireless-hotspot-symbolic'});
-        const status = new Adw.PreferencesGroup({title: 'Share your Wi-Fi connection',
-            description: 'Active local sessions can switch power directly. Administrator authorization for settings and device policies is cached briefly.'});
+        const page = new Adw.PreferencesPage({title: 'Network', icon_name: 'network-wireless-hotspot-symbolic'});
+        const controls = new Adw.PreferencesPage({title: 'Controls', icon_name: 'preferences-system-symbolic'});
+        const status = new Adw.PreferencesGroup({title: 'Hotspot'});
         const power = new Adw.SwitchRow({title: 'Mobile Hotspot', sensitive: false});
         const info = new Adw.ActionRow({title: 'Status', subtitle: 'Checking…'});
         const spinner = new Gtk.Spinner({spinning: true, visible: true, valign: Gtk.Align.CENTER});
         info.add_suffix(spinner);
         status.add(power);
         status.add(info);
-        page.add(status);
-        const settings = new Adw.PreferencesGroup({title: 'Network properties',
-            description: 'Turn off the hotspot before editing. Leave the password empty to keep it. Scan the QR code below to connect another device.'});
+        controls.add(status);
+        const settings = new Adw.PreferencesGroup({title: 'Wi-Fi credentials',
+            description: 'Leave the password blank to keep your current one.'});
         const ssid = new Adw.EntryRow({title: 'Network name (SSID)'});
         const password = new Adw.PasswordEntryRow({title: 'New password'});
         settings.add(ssid);
         settings.add(password);
-        const save = new Gtk.Button({label: 'Save network properties', halign: Gtk.Align.END, margin_top: 12, sensitive: false});
-        settings.add(save);
+        const save = new Gtk.Button({label: 'Save network properties', valign: Gtk.Align.CENTER,
+            css_classes: ['suggested-action'], sensitive: false});
+        settings.set_header_suffix(save);
         page.add(settings);
-        const sharing = new Adw.PreferencesGroup({title: 'Connect with your camera',
-            description: 'Scan to join Wi-Fi. This code contains your network password; share it only with people you trust.'});
-        const card = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12,
-            margin_top: 16, margin_bottom: 16, margin_start: 16, margin_end: 16});
-        const qrTitle = new Gtk.Label({label: 'Wi-Fi connection', css_classes: ['title-2'], wrap: true});
-        const qr = new Gtk.DrawingArea({content_width: 280, content_height: 280,
+        const sharing = new Adw.PreferencesGroup({title: 'Share with a QR code'});
+        const shareRow = new Adw.ActionRow({title: 'Wi-Fi QR code', subtitle: 'Scan with your phone to join.'});
+        shareRow.add_prefix(new Gtk.Image({icon_name: 'camera-photo-symbolic'}));
+        const qr = new Gtk.DrawingArea({content_width: 192, content_height: 192, margin_top: 12,
             halign: Gtk.Align.CENTER, visible: false,
             accessible_role: Gtk.AccessibleRole.IMG, tooltip_text: 'Scan this Wi-Fi QR code with your phone camera'});
         let matrix = null;
         let qrLoading = false;
         let qrSSID = null;
+        let qrRevision = 0;
         qr.set_draw_func((_area, cr, width, height) => {
             cr.setSourceRGB(1, 1, 1);
             cr.paint();
@@ -55,17 +55,14 @@ export default class HotspotPreferences extends ExtensionPreferences {
             }));
             cr.fill();
         });
-        const qrHint = new Gtk.Label({label: 'Show the code and scan it with your phone to connect.',
-            wrap: true, justify: Gtk.Justification.CENTER, css_classes: ['dim-label']});
-        const revealQR = new Gtk.Button({label: 'Show Wi-Fi QR code', halign: Gtk.Align.CENTER,
-            css_classes: ['suggested-action', 'pill']});
-        card.append(qrTitle);
-        card.append(qr);
-        card.append(qrHint);
-        card.append(revealQR);
-        sharing.add(card);
+        const revealQR = new Gtk.Button({label: 'Show', valign: Gtk.Align.CENTER});
+        shareRow.add_suffix(revealQR);
+        shareRow.activatable_widget = revealQR;
+        sharing.add(shareRow);
+        sharing.add(qr);
         page.add(sharing);
         window.add(page);
+        window.add(controls);
         let dashboard;
         let busy = false;
         let updating = false;
@@ -74,32 +71,44 @@ export default class HotspotPreferences extends ExtensionPreferences {
         let active = true;
         let enabled = false;
         let refreshPending = false;
+        const hideQR = () => {
+            qrRevision++;
+            matrix = null;
+            qrSSID = null;
+            qr.visible = false;
+            revealQR.label = 'Show';
+        };
         const loadQR = async () => {
-            if (!active || qrLoading)
+            if (!active || qrLoading || busy)
                 return;
             qrLoading = true;
+            const revision = qrRevision;
             revealQR.sensitive = false;
             try {
                 const result = await call('GetConnectionQR', null, cancellable);
-                if (!active)
+                if (!active || revision !== qrRevision)
                     return;
                 matrix = result.matrix;
                 qrSSID = result.ssid;
-                qrTitle.label = result.ssid;
                 qr.visible = true;
                 qr.queue_draw();
-                qrHint.label = 'Open your phone camera and scan to connect.';
-                revealQR.visible = false;
+                revealQR.label = 'Hide';
             } catch (error) {
-                if (active)
-                    qrHint.label = errorMessage(error) ?? 'QR request cancelled.';
+                const message = errorMessage(error);
+                if (active && revision === qrRevision && message)
+                    window.add_toast(new Adw.Toast({title: message}));
             } finally {
                 qrLoading = false;
                 if (active)
                     revealQR.sensitive = true;
             }
         };
-        revealQR.connect('clicked', loadQR);
+        revealQR.connect('clicked', () => {
+            if (qr.visible)
+                hideQR();
+            else
+                loadQR();
+        });
         const refresh = async () => {
             if (polling || busy || !active) {
                 refreshPending = active;
@@ -116,18 +125,14 @@ export default class HotspotPreferences extends ExtensionPreferences {
                 updating = true;
                 const view = viewState(state);
                 enabled = view.enabled;
-                if (qrSSID !== null && qrSSID !== state.ssid) {
-                    matrix = null;
-                    qrSSID = null;
-                    qr.visible = false;
-                    revealQR.visible = true;
-                }
-                if (!loaded && view.on)
-                    loadQR();
+                if (qrSSID !== null && qrSSID !== state.ssid)
+                    hideQR();
                 power.active = enabled;
                 power.sensitive = !view.transitioning;
                 updating = false;
                 const editable = view.editable;
+                settings.description = editable ? 'Leave the password blank to keep your current one.' :
+                    'Turn off the hotspot in Controls to edit these settings.';
                 save.sensitive = editable;
                 ssid.sensitive = editable;
                 password.sensitive = editable;
@@ -135,17 +140,19 @@ export default class HotspotPreferences extends ExtensionPreferences {
                     ssid.text = state.ssid;
                     loaded = true;
                 }
+                const statusLabel = view.transitioning ? 'Changing…' : view.on ? 'On' :
+                    view.enabled || state.service === 'failed' ? 'Needs attention' : 'Off';
+                const devices = state.devices < 0 ? 'Device count unavailable' :
+                    `${state.devices} ${state.devices === 1 ? 'device' : 'devices'} connected`;
+                info.subtitle = state.error || `${statusLabel} · ${devices}`;
                 try {
                     await dashboard.refresh();
                 } catch (error) {
                     if (active) {
                         console.warn(`Device refresh failed: ${error.stack ?? error.name}`);
-                        window.add_toast(new Adw.Toast({title: 'Device monitor unavailable. Retrying…'}));
+                        dashboard.showUnavailable();
                     }
                 }
-                if (!active || busy)
-                    return;
-                info.subtitle = `${state.phase} · Connected devices: ${state.devices < 0 ? 'unknown' : state.devices}${state.error ? ` · ${state.error}` : ''}`;
             } catch (error) {
                 if (active) {
                     console.warn(`Status refresh failed: ${error.stack ?? error.name}`);
@@ -169,6 +176,8 @@ export default class HotspotPreferences extends ExtensionPreferences {
             if (busy || !active)
                 return;
             busy = true;
+            if (method === 'Configure')
+                hideQR();
             dashboard.setBusy(true);
             info.subtitle = 'Applying change…';
             spinner.spinning = true;
@@ -191,14 +200,6 @@ export default class HotspotPreferences extends ExtensionPreferences {
                 parameters = null;
                 if (active) {
                     password.text = '';
-                    if (success && method === 'Configure') {
-                        matrix = null;
-                        qrSSID = null;
-                        qr.visible = false;
-                        revealQR.visible = true;
-                    }
-                    if (success && method === 'SetEnabled' && !enabled)
-                        loadQR();
                 }
                 busy = false;
                 if (active)
@@ -223,7 +224,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
             password.text = '';
             operate('Configure', parameters);
         });
-        dashboard = deviceDashboard(window, page, operate, cancellable);
+        dashboard = deviceDashboard(window, controls, operate, cancellable);
         refresh();
         const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 2, () => {
             refresh();
