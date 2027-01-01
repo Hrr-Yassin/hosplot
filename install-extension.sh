@@ -12,5 +12,5 @@ if [[ -e "$target" ]]; then
     mv -- "$target" "$backup"
     printf 'Previous extension saved to %s\n' "$backup"
 fi
-make --no-print-directory install-extension DESTDIR= EXTENSIONDIR="$target"
+make -s install-extension DESTDIR= EXTENSIONDIR="$target"
 printf '%s\n' 'Extension installed. Log out and back in, then run:' "  gnome-extensions enable $uuid"

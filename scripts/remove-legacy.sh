@@ -5,7 +5,9 @@ set -euo pipefail
 [[ $EUID -eq 0 ]] || { echo 'Run: sudo bash scripts/remove-legacy.sh' >&2; exit 1; }
 old=fedora-mobile-hotspot
 bus=org.fedoraproject.MobileHotspot1
-systemctl disable --now "$old.service" "$old-control.service" 2>/dev/null || true
+for unit in "$old.service" "$old-control.service"; do
+    systemctl disable --now "$unit" 2>/dev/null || systemctl stop "$unit" 2>/dev/null || true
+done
 rm -fv -- /usr/local/{bin,sbin}/"$old"{,.previous} \
     /etc/systemd/system/"$old".service{,.previous} /etc/systemd/system/"$old-control.service" \
     /etc/udev/rules.d/80-"$old".rules \
@@ -14,7 +16,7 @@ rm -fv -- /usr/local/{bin,sbin}/"$old"{,.previous} \
     /usr/local/lib/"$old"/{control,service,devices,prepare}.py
 rmdir --ignore-fail-on-non-empty /usr/local/lib/"$old" 2>/dev/null || true
 systemctl daemon-reload
-udevadm control --reload-rules
+udevadm control --reload-rules || true
 if systemctl is-active --quiet firewalld; then
     firewall-cmd --permanent --delete-policy=fmh-out >/dev/null 2>&1 || true
     firewall-cmd --permanent --delete-zone=fmh >/dev/null 2>&1 || true

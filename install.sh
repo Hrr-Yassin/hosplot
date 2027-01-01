@@ -22,8 +22,8 @@ if systemctl is-active --quiet hosplot.service; then
     echo 'Turn off the hotspot before updating: sudo hosplot stop' >&2
     exit 1
 fi
-make --no-print-directory install PREFIX=/usr/local
-udevadm control --reload-rules
+make -s install PREFIX=/usr/local
+udevadm control --reload-rules || true
 systemctl daemon-reload
 if systemctl is-active --quiet firewalld; then firewall-cmd --reload >/dev/null; fi
 systemctl enable hosplot-control.service
