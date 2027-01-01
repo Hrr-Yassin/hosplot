@@ -57,8 +57,8 @@ GNOME Shell Quick Settings             GTK/libadwaita preferences
 
 Action IDs start with `io.github.hrr-yassin.hosplot.`. `read` and `power` allow
 active local sessions without an authentication dialog. `share` reveals the Wi-Fi
-password and requires the user's own password (`auth_self_keep`), so that programs
-cannot read it silently. `manage` requires
+password. It is allowed for active local sessions too, for convenience, which means that
+any program in such a session can read it; a Polkit rule can require authentication. `manage` requires
 `auth_admin_keep`; Polkit briefly caches authorization rather than repeatedly
 prompting for each device operation. All actions deny inactive/remote callers by
 default. Local administrators may override these defaults using normal Polkit rules.

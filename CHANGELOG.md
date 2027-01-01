@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1 — 2027-01-01
+
+- Show the QR code as soon as the Quick Settings menu opens, without asking for a password. Administrators
+  can require one again; see the [user guide](docs/USER_GUIDE.md#protecting-the-qr-code).
+- Record failed and refused requests in the journal of `hosplot-control`.
+
 ## 2.0.0 — 2027-01-01
 
 The project is now called **Hosplot** and licensed under GPL-3.0-or-later. Commands, services, files, the

@@ -7,10 +7,9 @@ appears in the top bar while the hotspot is ready for devices. *Needs attention*
 on but cannot share at the moment, for example because your own Wi-Fi is disconnected; a notification
 explains why. Sharing continues when you close the settings, disable the extension or log out.
 
-The arrow opens a menu with:
-
-- **Show QR Code…**: after you authenticate, shows the code and the password for a phone to join.
-- **Hotspot Settings**: the network name, the password and the connected devices.
+The arrow opens a menu with the QR code for a phone to join, and **Hotspot Settings** for the network name,
+the password and the connected devices. The settings can also show the password as text, for devices
+without a camera.
 
 Turn off the hotspot before changing its name or password. Names can have 1–32 bytes, passwords 8–63 ASCII
 characters. An empty password field keeps the current one.
@@ -56,6 +55,20 @@ For scripts, pass the password on standard input so that it does not appear in t
 sudo hosplot configure --ssid 'My hotspot' --passphrase-stdin < password.txt
 sudo hosplot configure --generate-passphrase
 ```
+
+## Protecting the QR code
+
+The QR code contains the Wi-Fi password, and anyone using your unlocked session can see it. To require
+your login password first, save this as `/etc/polkit-1/rules.d/50-hosplot.rules`:
+
+```js
+polkit.addRule((action, subject) => {
+    if (action.id === 'io.github.hrr-yassin.hosplot.share' && subject.active && subject.local)
+        return polkit.Result.AUTH_SELF_KEEP;
+});
+```
+
+Authenticating closes the Quick Settings menu; open it again to see the code.
 
 ## How Hosplot chooses the channel
 

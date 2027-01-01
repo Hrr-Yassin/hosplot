@@ -19,7 +19,7 @@ EXTENSIONDIR  ?= $(DATADIR)/gnome-shell/extensions/$(UUID)
 DISTDIR       ?= dist
 
 BACKEND   := control.py devices.py errors.py prepare.py service.py
-EXTENSION := metadata.json client.js devices.js extension.js prefs.js qrDialog.js state.js
+EXTENSION := metadata.json client.js devices.js extension.js prefs.js state.js
 INSTALLED  = $(BINDIR)/$(NAME) $(addprefix $(PKGLIBDIR)/,$(BACKEND)) \
 	$(UNITDIR)/hosplot.service $(UNITDIR)/hosplot-control.service \
 	$(DATADIR)/dbus-1/system-services/$(DBUS).service $(DBUSPOLICYDIR)/$(DBUS).conf \

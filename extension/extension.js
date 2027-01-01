@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 import {call, errorMessage, isMissing, SETUP_URL} from './client.js';
-import {QRDialog} from './qrDialog.js';
-import {viewState} from './state.js';
+import {drawQR, viewState} from './state.js';
 
 const ICON = 'network-wireless-hotspot-symbolic';
 
@@ -17,12 +18,35 @@ class HosplotToggle extends QuickSettings.QuickMenuToggle {
     constructor(extension) {
         super({title: 'Hotspot', iconName: ICON, toggleMode: false, reactive: false});
         this.menu.setHeader(ICON, 'Hotspot');
-        this.qrItem = this.menu.addAction('Show QR Code…', () => extension.showQR());
+        this.qrArea = new St.DrawingArea({width: 192, height: 192, x_expand: true,
+            x_align: Clutter.ActorAlign.CENTER, accessible_name: 'Wi-Fi connection QR code'});
+        this.qrArea.connect('repaint', area => {
+            const cr = area.get_context();
+            drawQR(cr, ...area.get_surface_size(), this._qrMatrix);
+            cr.$dispose();
+        });
+        this.qrItem = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this.qrItem.add_child(this.qrArea);
+        this.qrItem.visible = false;
+        this.menu.addMenuItem(this.qrItem);
+        this.menu.connect('open-state-changed', (_menu, open) => {
+            if (open)
+                extension.loadQR();
+            else
+                this.setQR(null);
+        });
         this.guideItem = this.menu.addAction('Setup Guide', () => extension.showGuide());
         this.guideItem.visible = false;
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this.settingsItem = this.menu.addAction('Hotspot Settings', () => extension.showPreferences());
         this.connect('clicked', () => extension.activateTile());
+    }
+
+    /** Show a code, or forget it. It contains the password, so it is only kept while visible. */
+    setQR(matrix) {
+        this._qrMatrix = matrix;
+        this.qrItem.visible = matrix !== null;
+        this.qrArea.queue_repaint();
     }
 });
 
@@ -79,9 +103,6 @@ export default class HosplotExtension extends Extension {
             GLib.source_remove(this._timer);
         this._timer = null;
         this._indicator = null;
-        this._qrPending = false;
-        this._dialog?.destroy();
-        this._dialog = null;
     }
 
     _placeAfterPowerMode() {
@@ -117,25 +138,18 @@ export default class HosplotExtension extends Extension {
         }
     }
 
-    async showQR() {
-        if (!this._indicator || this._qrPending || this._dialog)
-            return;
+    async loadQR() {
         const cancellable = this._cancellable;
-        this._qrPending = true;
+        const toggle = this._indicator?.toggle;
+        if (!toggle || this._missing)
+            return;
         try {
-            const connection = await call('GetConnectionQR', null, cancellable);
-            if (cancellable.is_cancelled())
-                return;
-            this._dialog = new QRDialog(connection);
-            this._dialog.connect('destroy', () => (this._dialog = null));
-            this._dialog.open();
+            const {matrix} = await call('GetConnectionQR', null, cancellable);
+            if (!cancellable.is_cancelled() && toggle.menu.isOpen)
+                toggle.setQR(matrix);
         } catch (error) {
-            const message = errorMessage(error);
-            if (!cancellable.is_cancelled() && message)
-                Main.notify('Hosplot', message);
-        } finally {
             if (!cancellable.is_cancelled())
-                this._qrPending = false;
+                console.warn(`Hosplot could not load the QR code: ${error}`);
         }
     }
 
@@ -173,7 +187,6 @@ export default class HosplotExtension extends Extension {
         toggle.checked = view.on;
         toggle.reactive = !view.transitioning;
         toggle.subtitle = view.needsAttention ? 'Needs attention' : null;
-        toggle.qrItem.visible = true;
         toggle.guideItem.visible = false;
         icon.visible = view.on;
         icon.set_style(view.on ? 'color: #33d17a;' : null);
@@ -193,7 +206,7 @@ export default class HosplotExtension extends Extension {
         toggle.checked = false;
         toggle.reactive = this._missing;
         toggle.subtitle = this._missing ? 'Service not installed' : 'Service unavailable';
-        toggle.qrItem.visible = false;
+        toggle.setQR(null);
         toggle.guideItem.visible = this._missing;
         icon.visible = false;
         icon.set_style(null);

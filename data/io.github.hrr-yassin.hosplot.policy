@@ -11,7 +11,7 @@
   <action id="io.github.hrr-yassin.hosplot.share">
     <description>Show the hotspot password and QR code</description>
     <message>Authentication is required to show the hotspot password.</message>
-    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_self_keep</allow_active></defaults>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
   </action>
   <action id="io.github.hrr-yassin.hosplot.power">
     <description>Turn the hotspot on or off</description>

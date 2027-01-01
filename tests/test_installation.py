@@ -78,10 +78,7 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(manage.findtext('allow_active'), 'auth_admin_keep')
         self.assertEqual(manage.findtext('allow_any'), 'no')
         self.assertEqual(manage.findtext('allow_inactive'), 'no')
-        share = actions['io.github.hrr-yassin.hosplot.share'].find('defaults')
-        self.assertEqual(share.findtext('allow_active'), 'auth_self_keep')
-        self.assertEqual(share.findtext('allow_any'), 'no')
-        for action in ('read', 'power'):
+        for action in ('read', 'power', 'share'):
             defaults = actions['io.github.hrr-yassin.hosplot.' + action].find('defaults')
             self.assertEqual(defaults.findtext('allow_active'), 'yes')
             self.assertEqual(defaults.findtext('allow_any'), 'no')

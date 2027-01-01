@@ -7,8 +7,7 @@ It consists of a system service with a command line and a GNOME Shell extension 
 from Quick Settings.
 
 <p>
-  <img src="docs/images/quick-settings.png" alt="Hosplot in GNOME Quick Settings" height="340">
-  <img src="docs/images/qr-code.png" alt="QR code for connecting a phone" height="340">
+  <img src="docs/images/quick-settings.png" alt="Hosplot in GNOME Quick Settings, with a QR code for connecting a phone" height="340">
 </p>
 
 ## Features
@@ -87,8 +86,9 @@ Settings are stored in `/etc/hosplot.conf`. All of them are described in the [us
   cannot be applied, the hotspot does not start. Use `sudo hosplot configure --allow-lan yes` to let
   guests reach your local network.
 - The extension has no privileges. It talks over D-Bus to a small root service, where Polkit authorizes
-  every request: switching sharing on or off needs an active local session, showing the password needs
-  your own password, and changing settings needs an administrator.
+  every request: switching sharing on or off and showing the QR code need an active local session, and
+  changing settings needs an administrator. The QR code contains the Wi-Fi password, so programs running
+  in your session can read it; you can [require authentication](docs/USER_GUIDE.md#protecting-the-qr-code).
 
 Blocking and limits identify devices by MAC address, which a determined user can change. To report a
 vulnerability, see [SECURITY.md](SECURITY.md).

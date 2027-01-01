@@ -16,7 +16,7 @@ import traceback
 NAME = 'io.github.hrr_yassin.Hosplot'
 PATH = '/io/github/hrr_yassin/Hosplot'
 READS = ('read', 'share')
-INTERACTIVE = ('manage', 'share')  # Polkit may ask the user to authenticate
+INTERACTIVE = ('manage', 'share')  # Polkit may ask for authentication, if so configured
 
 
 class Service(dbus.service.Object):
@@ -56,6 +56,7 @@ class Service(dbus.service.Object):
             error(dbus.exceptions.DBusException(message, name=NAME + '.Failed'))
         def authorized(result):
             if not result[0]:
+                logging.warning('Request refused by Polkit: %s', action)
                 fail('Authorization denied or cancelled.')
                 return
             future = (self.read_pool if action in READS else self.pool).submit(work)
@@ -64,6 +65,8 @@ class Service(dbus.service.Object):
                     try:
                         value = future.result()
                     except ControlError as exc:
+                        # Composed for users, so it contains neither credentials nor raw output.
+                        logging.warning('Request failed (%s): %s', action, exc)
                         fail(str(exc))
                     except Exception as exc:
                         logging.error('Controller operation failed (%s): %s', type(exc).__name__,
@@ -92,7 +95,7 @@ class Service(dbus.service.Object):
     @dbus.service.method(NAME, in_signature='', out_signature='s',
                          sender_keyword='sender', async_callbacks=('reply', 'error'))
     def GetConnectionQR(self, sender, reply, error):
-        # Reveals the Wi-Fi password, so an ordinary status permission is not enough.
+        # Reveals the Wi-Fi password: a separate action lets administrators restrict it.
         self.dispatch(sender, 'share', self.controller.connection_qr, reply, error)
 
     @dbus.service.method(NAME, in_signature='b', out_signature='',

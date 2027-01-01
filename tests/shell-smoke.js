@@ -77,23 +77,30 @@ export async function run() {
     }
     assert(icon.get_style()?.includes('#33d17a'), 'Active panel color missing');
 
-    Main.panel.statusArea.quickSettings.menu.open();
-    await screenshot('quick-settings');
+    // Opening the menu shows the QR code, closing it forgets the password.
+    const quickSettings = Main.panel.statusArea.quickSettings;
+    quickSettings.menu.open();
+    assert(!toggle.qrItem.visible, 'QR code shown before opening the menu');
+    for (let i = 0; i < 2; i++) {
+        toggle.menu.open();
+        await until(() => toggle.qrItem.visible && toggle._qrMatrix, 'QR code did not appear');
+        if (i === 0)
+            await screenshot('quick-settings-menu');
+        toggle.menu.close();
+        assert(!toggle._qrMatrix && !toggle.qrItem.visible, 'QR code retained after closing the menu');
+    }
+    // A reply that arrives after closing is dropped, and a refusal shows nothing.
     toggle.menu.open();
-    await screenshot('quick-settings-menu');
-    Main.panel.closeQuickSettings();
-
-    // The QR code needs authorization, and nothing is shown without it.
-    policy('AllowManagement', '(b)', false);
-    await object.showQR();
-    assert(!object._dialog, 'QR code shown without authorization');
-    policy('AllowManagement', '(b)', true);
-    toggle.qrItem.emit('activate', null);
-    await until(() => object._dialog, 'QR dialog did not open');
+    toggle.menu.close();
     await Scripting.sleep(300);
-    await screenshot('qr-code');
-    object._dialog.close();
-    await until(() => !object._dialog, 'QR dialog was not destroyed');
+    assert(!toggle._qrMatrix, 'Late QR code was kept');
+    policy('AllowManagement', '(b)', false);
+    toggle.menu.open();
+    await Scripting.sleep(300);
+    assert(!toggle.qrItem.visible, 'QR code shown without authorization');
+    toggle.menu.close();
+    policy('AllowManagement', '(b)', true);
+    Main.panel.closeQuickSettings();
 
     for (const state of ['activating', 'deactivating', 'failed', 'inactive']) {
         policy('SetServiceState', '(s)', state);
@@ -126,10 +133,9 @@ export async function run() {
     await Scripting.sleep(200);
     object.disable();
     object.enable();
-    object.showQR();
+    object.loadQR();
     object.disable();
     await Scripting.sleep(200);
-    assert(!object._dialog, 'Dialog opened after disable');
     object.enable();
 
     const launcher = new Gio.SubprocessLauncher({flags: Gio.SubprocessFlags.NONE});

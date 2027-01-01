@@ -11,7 +11,7 @@ from errors import ControlError
 MAC = '02:11:22:33:44:55'
 
 class DeviceServiceTests(unittest.TestCase):
-    def test_connection_qr_needs_more_than_the_status_permission(self):
+    def test_connection_qr_has_its_own_permission(self):
         api = object.__new__(Service)
         api.controller = Mock()
         api.dispatch = Mock()

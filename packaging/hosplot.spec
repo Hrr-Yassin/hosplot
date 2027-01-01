@@ -2,7 +2,7 @@
 %global pkglibdir %{_prefix}/lib/%{name}
 
 Name:           hosplot
-Version:        2.0.0
+Version:        2.0.1
 Release:        1%{?dist}
 Summary:        Share a Wi-Fi connection as a hotspot with a single adapter
 
@@ -101,5 +101,8 @@ install -d -m 0700 %{buildroot}%{_sharedstatedir}/%{name}
 %{_datadir}/gnome-shell/extensions/%{uuid}/
 
 %changelog
+* Fri Jan 01 2027 Hrr-Yassin <Hrr-Yassin@users.noreply.github.com> - 2.0.1-1
+- Show the QR code directly in Quick Settings
+
 * Fri Jan 01 2027 Hrr-Yassin <Hrr-Yassin@users.noreply.github.com> - 2.0.0-1
 - First package, under the new name Hosplot

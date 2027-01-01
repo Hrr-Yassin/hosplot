@@ -31,7 +31,7 @@ visible so a blocked device can be unblocked before reconnecting.
 
 Administrator authorization is required for these changes, cached briefly by
 Polkit (`auth_admin_keep`). Read access and power switching require an active local
-session. Showing the Wi-Fi password requires the user's own password. Remote and inactive sessions are denied by default. Permission applies
+session. Remote and inactive sessions are denied by default. Permission applies
 to applications acting as that session's user; the extension has no exclusive
 identity. No sudoers rule, setuid helper, generic root command API or passwordless
 administrator grant is installed.

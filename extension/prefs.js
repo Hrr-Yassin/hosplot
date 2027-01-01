@@ -35,7 +35,7 @@ export default class HotspotPreferences extends ExtensionPreferences {
         settings.set_header_suffix(save);
         page.add(settings);
         const sharing = new Adw.PreferencesGroup({title: 'Share with a QR code'});
-        const shareHint = 'Scan with your phone to join. Showing it requires your password.';
+        const shareHint = 'Scan with your phone to join.';
         const shareRow = new Adw.ActionRow({title: 'Wi-Fi QR code', subtitle: shareHint, use_markup: false});
         shareRow.add_prefix(new Gtk.Image({icon_name: 'camera-photo-symbolic'}));
         const qr = new Gtk.DrawingArea({content_width: 192, content_height: 192, margin_top: 12,
